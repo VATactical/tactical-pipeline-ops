@@ -566,7 +566,7 @@ export async function loadClientTickets(clientId) {
 }
 
 export async function syncSlackTickets() {
-  const { data, error } = await supabase.functions.invoke('slack-ticket-sync', { body: {} })
+  const { data, error } = await supabase.functions.invoke('slack-ticket-board', { body: { task: 'sync' } })
   if (error) {
     const detail = await error.context?.json?.().catch(() => null)
     throw new Error(detail?.error || error.message)
