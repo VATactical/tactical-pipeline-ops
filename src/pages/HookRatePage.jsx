@@ -30,9 +30,28 @@ function Metric({ value, format, toneClass, title }) {
   return <span className={`hr-metric ${toneClass || ''}`} title={title} data-no-translate>{format(value)}</span>
 }
 
+// Speed to lead from GHL conversations: called / tracked, median time to the first call and who is
+// still waiting (no outbound call after 1 hour).
+function FollowupCell({ followup }) {
+  const { t } = useLanguage()
+  if (!followup.connected) {
+    return followup.error
+      ? <span className="mb-pill draft" title={followup.error}>{t('Falta permiso en GHL')}</span>
+      : <span className="mb-muted">—</span>
+  }
+  if (!followup.tracked) return <span className="mb-muted">{t('Sin leads')}</span>
+  const share = followup.called / followup.tracked
+  return <div>
+    <Metric value={share} format={() => `${followup.called} / ${followup.tracked}`} toneClass={tone(share, 0.9, 0.6)} />
+    {followup.medianMinutes != null && <small className="mb-sub">{t('1.ª llamada en')} <span data-no-translate>{followup.medianMinutes < 60 ? `${Math.round(followup.medianMinutes)} min` : `${(followup.medianMinutes / 60).toFixed(1)} h`}</span></small>}
+    {followup.waiting.length > 0 && <small className="mb-sub danger-text" title={followup.waiting.map((lead) => lead.lead_name).join(', ')}>
+      <span data-no-translate>{followup.waiting.length}</span> {t('sin llamar')}: <span data-no-translate>{followup.waiting.slice(0, 3).map((lead) => lead.lead_name).join(', ')}{followup.waiting.length > 3 ? '…' : ''}</span></small>}
+  </div>
+}
+
 function AdRows({ ads }) {
   const { t } = useLanguage()
-  return <tr className="hr-ads-row"><td colSpan="11">
+  return <tr className="hr-ads-row"><td colSpan="12">
     <table className="mb-table hr-ads-table">
       <thead><tr>
         <th>{t('Anuncio')}</th><th>{t('Estado')}</th><th>{t('Impresiones')}</th><th>Hook rate</th><th>Hold rate</th>
@@ -87,6 +106,7 @@ export default function HookRatePage() {
       problems: clients.filter((client) => ['bad', 'warn'].includes(client.diagnosis.tone)).length,
       healthy: clients.filter((client) => client.diagnosis.key === 'healthy').length,
       spend: withData.reduce((total, client) => total + client.summary.spend, 0),
+      waiting: clients.reduce((total, client) => total + client.followup.waiting.length, 0),
     }
   }, [clients])
   const toggle = (id) => setOpen((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next })
@@ -107,6 +127,7 @@ export default function HookRatePage() {
         <span>{t('Con problemas')}</span><strong data-no-translate>{totals.problems}</strong></button>
       <div className="mb-counter active"><span>{t('Embudo sano')}</span><strong data-no-translate>{totals.healthy}</strong></div>
       <div className="mb-counter"><span>{t('Gasto 7 días')}</span><strong data-no-translate>{money(totals.spend)}</strong></div>
+      <div className={`mb-counter ${totals.waiting ? 'payment' : ''}`}><span>{t('Leads sin llamar')}</span><strong data-no-translate>{totals.waiting}</strong></div>
     </div>
 
     <details className="content-card hr-legend">
@@ -117,6 +138,7 @@ export default function HookRatePage() {
         <li><strong>CTR</strong> = {t('clics al enlace ÷ impresiones. Regla de la agencia: menos de')} <span data-no-translate>{pct(T.ctrGood)}</span> {t('es débil.')}</li>
         <li><strong>CPM</strong> {t('arriba de')} <span data-no-translate>${T.cpmMax}</span> {t('es caro para escalar.')} <strong>CPL</strong> {t('objetivo de')} <span data-no-translate>${T.cplTarget}</span>, {t('alarma arriba de')} <span data-no-translate>${T.cplMax}</span>.</li>
         <li>{t('Lead → cita sale del ciclo actual de GHL. El diagnóstico sigue el camino del lead: anuncio → oferta → formulario → seguimiento.')}</li>
+        <li>{t('Llamadas a leads: cuántos leads de los últimos 7 días tienen una llamada saliente en GHL. Si pasa una hora sin llamada, TP OPS avisa en el canal del cliente.')}</li>
       </ul>
     </details>
 
@@ -133,7 +155,7 @@ export default function HookRatePage() {
       <table className="mb-table hr-table">
         <thead><tr>
           <th>{t('Cliente')}</th><th>{t('Diagnóstico')}</th><th>Hook rate</th><th>Hold rate</th><th>CTR</th><th>CPM</th>
-          <th>{t('Gasto 7 días')}</th><th>{t('Leads Meta')}</th><th>CPL</th><th>{t('Lead → cita (GHL)')}</th><th>{t('Anuncios')}</th>
+          <th>{t('Gasto 7 días')}</th><th>{t('Leads Meta')}</th><th>CPL</th><th>{t('Lead → cita (GHL)')}</th><th>{t('Llamadas a leads (7 días)')}</th><th>{t('Anuncios')}</th>
         </tr></thead>
         <tbody>
           {visible.map((client) => {
@@ -159,6 +181,7 @@ export default function HookRatePage() {
                   ? <><Metric value={s.apptRate} format={pct} toneClass={s.ghlLeads >= 3 ? tone(s.apptRate, 0.5, T.apptRateOk) : ''} />
                     <small className="mb-sub" data-no-translate>{s.ghlAppointments} / {s.ghlLeads}</small></>
                   : <span className="mb-muted">—</span>}</td>
+                <td><FollowupCell followup={client.followup} /></td>
                 <td>{client.ads.length
                   ? <button type="button" className="text-button" onClick={() => toggle(client.id)} aria-expanded={isOpen}>
                     <span data-no-translate>{client.ads.length}</span> {t(isOpen ? 'Ocultar' : 'Ver')} {isOpen ? '▴' : '▾'}</button>
@@ -167,7 +190,7 @@ export default function HookRatePage() {
               {isOpen && <AdRows ads={client.ads} />}
             </Fragment>
           })}
-          {!visible.length && <tr><td colSpan="11" className="mb-empty">{t('No hay clientes con esos filtros.')}</td></tr>}
+          {!visible.length && <tr><td colSpan="12" className="mb-empty">{t('No hay clientes con esos filtros.')}</td></tr>}
         </tbody>
       </table>
     </div>

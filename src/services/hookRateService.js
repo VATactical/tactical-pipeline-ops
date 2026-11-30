@@ -41,14 +41,40 @@ export function diagnose(summary) {
 }
 
 export async function loadHookRateData() {
-  const [clientsResult, adsResult, ghlResult] = await runWithSessionRetry(() => Promise.all([
+  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString()
+  const [clientsResult, adsResult, ghlResult, followupsResult, followupStatusResult] = await runWithSessionRetry(() => Promise.all([
     supabase.from('clients').select('id, code, business_name, status, meta_ad_account_id').eq('archived', false).order('code'),
     supabase.from('client_ad_hook_rate_7d').select('*').order('spend', { ascending: false }),
     supabase.from('client_ghl_metrics').select('client_id, period_start, period_end, leads, appointments_booked')
       .order('period_start', { ascending: false }).limit(400),
+    supabase.from('client_lead_followups').select('client_id, lead_name, lead_created_at, first_call_at, replied')
+      .gte('lead_created_at', weekAgo).order('lead_created_at', { ascending: false }),
+    supabase.from('client_followup_sync_status').select('client_id, ok, error, checked_at'),
   ]))
   const error = clientsResult.error || adsResult.error || ghlResult.error
   if (error) throw error
+
+  // Speed to lead (last 7 days): who was called and who is still waiting. Missing tables or a
+  // failed read never block the page; the column just shows no data.
+  const followupStatus = new Map((followupStatusResult.data || []).map((row) => [row.client_id, row]))
+  const followupsByClient = new Map()
+  for (const lead of followupsResult.data || []) {
+    const list = followupsByClient.get(lead.client_id) || []
+    list.push(lead)
+    followupsByClient.set(lead.client_id, list)
+  }
+  const followupFor = (clientId) => {
+    const status = followupStatus.get(clientId) || null
+    const leads = followupsByClient.get(clientId) || []
+    const called = leads.filter((lead) => lead.first_call_at)
+    const minutes = called.map((lead) => (new Date(lead.first_call_at) - new Date(lead.lead_created_at)) / 60000).filter((value) => value >= 0).sort((a, b) => a - b)
+    const waiting = leads.filter((lead) => !lead.first_call_at && Date.now() - new Date(lead.lead_created_at).getTime() > 3600000)
+    return {
+      connected: status?.ok === true, error: status?.ok === false ? status.error : '',
+      tracked: leads.length, called: called.length, waiting,
+      medianMinutes: minutes.length ? minutes[Math.floor(minutes.length / 2)] : null,
+    }
+  }
 
   const latestGhl = new Map()
   for (const row of ghlResult.data || []) if (!latestGhl.has(row.client_id)) latestGhl.set(row.client_id, row)
@@ -94,7 +120,7 @@ export async function loadHookRateData() {
     const diagnosis = diagnose(summary)
     // Follow-up is a separate leak: flag it even when an earlier step is the main problem.
     const followUpLeak = diagnosis.key !== 'sales' && summary.ghlLeads >= 3 && summary.apptRate != null && summary.apptRate < THRESHOLDS.apptRateOk
-    return { ...client, ads, summary, diagnosis, followUpLeak }
+    return { ...client, ads, summary, diagnosis, followUpLeak, followup: followupFor(client.id) }
   })
   return { clients, lastSync }
 }
