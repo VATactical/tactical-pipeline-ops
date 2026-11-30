@@ -146,7 +146,8 @@ export default function HookRatePage() {
                 <td className="mb-client"><Link to={`/clientes/${client.id}`} data-no-translate><strong>{client.code}</strong> {client.business_name}</Link>
                   <small className="mb-sub">{t(client.status)}</small></td>
                 <td className="hr-diagnosis"><span className={`mb-pill ${client.diagnosis.tone === 'warn' ? 'paused' : client.diagnosis.tone || 'draft'}`}>{t(diagnosis.label)}</span>
-                  <small className="mb-sub">{t(diagnosis.action)}</small></td>
+                  <small className="mb-sub">{t(diagnosis.action)}</small>
+                  {client.followUpLeak && <small className="mb-sub hr-low">{t('También el seguimiento: pocos leads de GHL agendan cita.')}</small>}</td>
                 <td>{s.videoImpressions ? <Metric value={s.hookRate} format={pct} toneClass={s.videoImpressions >= T.minImpressions ? tone(s.hookRate, T.hookGood, T.hookOk) : ''} /> : <span className="mb-muted">—</span>}</td>
                 <td>{s.videoImpressions ? <Metric value={s.holdRate} format={pct} toneClass={s.videoImpressions >= T.minImpressions ? tone(s.holdRate, T.holdGood, T.holdOk) : ''} /> : <span className="mb-muted">—</span>}</td>
                 <td><Metric value={s.ctr} format={pct} toneClass={enough ? tone(s.ctr, T.ctrGood, T.ctrOk) : ''} /></td>

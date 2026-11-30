@@ -91,7 +91,10 @@ export async function loadHookRateData() {
       apptRate: ratio(Number(ghl?.appointments_booked) || 0, ghlLeads),
       activeAds: ads.filter((ad) => ad.effective_status === 'ACTIVE').length,
     }
-    return { ...client, ads, summary, diagnosis: diagnose(summary) }
+    const diagnosis = diagnose(summary)
+    // Follow-up is a separate leak: flag it even when an earlier step is the main problem.
+    const followUpLeak = diagnosis.key !== 'sales' && summary.ghlLeads >= 3 && summary.apptRate != null && summary.apptRate < THRESHOLDS.apptRateOk
+    return { ...client, ads, summary, diagnosis, followUpLeak }
   })
   return { clients, lastSync }
 }
