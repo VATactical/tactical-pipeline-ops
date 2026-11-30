@@ -11,7 +11,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.116.0";
 
 type Payload = Record<string, unknown>;
 const ONBOARDING_CHANNEL = Deno.env.get("SLACK_ONBOARDING_CHANNEL") || "C0C3LEA2CK0";
-const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://app.tacticalpipeline.com";
+const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://ops.tacticalpipeline.com";
 const text = (value: unknown, max = 500) => String(value ?? "").trim().slice(0, max);
 const filled = (value: unknown) => { const v = text(value); return v && !/^(null|undefined|n\/?a|none)$/i.test(v) ? v : ""; };
 const pick = (payload: Payload, ...keys: string[]) => { for (const key of keys) { const v = filled(payload[key]); if (v) return v; } return ""; };

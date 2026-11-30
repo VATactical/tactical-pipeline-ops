@@ -9,7 +9,7 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "npm
 // Needs the SLACK_BOT_TOKEN secret with the files:write scope.
 
 const SLACK_API = "https://slack.com/api";
-const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://app.tacticalpipeline.com";
+const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://ops.tacticalpipeline.com";
 const WAIT_FOR_SCOPE = new Set(["missing_scope", "not_allowed_token_type", "invalid_auth", "not_authed", "account_inactive", "token_revoked"]);
 type Admin = ReturnType<typeof adminClient>;
 type Row = Record<string, unknown>;
