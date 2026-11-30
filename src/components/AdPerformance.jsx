@@ -45,6 +45,27 @@ export function FollowupCell({ followup }) {
 }
 
 
+// The funnel as five steps (hook → click → cost → lead → appointment), each colored by its metric,
+// with the step the diagnosis points at marked. Shows at a glance where the leads are lost.
+const STEP_FOR_DIAGNOSIS = { hook: 'hook', offer: 'click', cpm: 'cost', form: 'lead', sales: 'appt' }
+export function FunnelSteps({ summary: s, diagnosisKey }) {
+  const { t } = useLanguage()
+  const enough = s.impressions >= T.minImpressions
+  const steps = [
+    { key: 'hook', label: 'Hook', value: s.videoImpressions ? pct(s.hookRate) : '—', tone: s.videoImpressions >= T.minImpressions ? tone(s.hookRate, T.hookGood, T.hookOk) : '' },
+    { key: 'click', label: 'Clic', value: pct(s.ctr), tone: enough ? tone(s.ctr, T.ctrGood, T.ctrOk) : '' },
+    { key: 'cost', label: 'CPM', value: money(s.cpm), tone: enough ? tone(s.cpm, T.cpmMax, T.cpmMax * 1.5, false) : '' },
+    { key: 'lead', label: 'CPL', value: money(s.cpl), tone: tone(s.cpl, T.cplTarget, T.cplMax, false) },
+    { key: 'appt', label: 'Cita', value: s.ghlPeriod && s.ghlLeads ? pct(s.apptRate) : '—', tone: s.ghlLeads >= 3 ? tone(s.apptRate, 0.5, T.apptRateOk) : '' },
+  ]
+  const broken = STEP_FOR_DIAGNOSIS[diagnosisKey]
+  return <ol className="hr-funnel" aria-label={t('Embudo')}>
+    {steps.map((step) => <li key={step.key} className={`hr-step ${step.tone || 'none'} ${broken === step.key ? 'broken' : ''}`} title={broken === step.key ? t('Aquí se pierde el embudo') : undefined}>
+      <span className="hr-step-label">{t(step.label)}</span><strong data-no-translate>{step.value}</strong>
+    </li>)}
+  </ol>
+}
+
 export function AdsTable({ ads }) {
   const { t } = useLanguage()
   return <table className="mb-table hr-ads-table">
@@ -95,6 +116,7 @@ export function ClientPerformancePanel({ clientId }) {
       <p className="muted">{t(diagnosis.action)}</p>
       {client.followUpLeak && <p className="hr-low">{t('También el seguimiento: pocos leads de GHL agendan cita.')}</p>}</div>
       <span className={`mb-pill ${client.diagnosis.tone === 'warn' ? 'paused' : client.diagnosis.tone || 'draft'}`}>{t(diagnosis.label)}</span></div>
+    <FunnelSteps summary={s} diagnosisKey={client.diagnosis.key} />
     <div className="cp-metrics">
       {metric('Hook rate', s.videoImpressions ? <Metric value={s.hookRate} format={pct} toneClass={s.videoImpressions >= T.minImpressions ? tone(s.hookRate, T.hookGood, T.hookOk) : ''} /> : <span className="mb-muted">—</span>)}
       {metric('Hold rate', s.videoImpressions ? <Metric value={s.holdRate} format={pct} toneClass={s.videoImpressions >= T.minImpressions ? tone(s.holdRate, T.holdGood, T.holdOk) : ''} /> : <span className="mb-muted">—</span>)}

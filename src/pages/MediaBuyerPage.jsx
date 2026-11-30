@@ -7,6 +7,11 @@ import { addClientComment, resolveDossierSuggestion, updateTaskStatus } from '..
 import { SIGNALS } from '../components/StatusSignals'
 import { AD_STATUSES, changeAdStatus, downloadPmsCsv, loadMediaBuyerData, updateBuyerField } from '../services/mediaBuyerService'
 
+const SOURCE_LABEL = { slack: 'Sugerido desde Slack', dossier: 'Sugerido del dossier', ghl: 'Sugerido desde GHL', drive: 'Sugerido desde Drive' }
+const isEmpty = (value) => value == null || value === '' || (typeof value === 'number' && !(value > 0)) || (typeof value === 'string' && /^0+(\.0+)?$/.test(value))
+// Pending suggestions that would fill an empty column (never overwrite what someone already wrote).
+const fillableSuggestions = (client) => Object.values(client.suggestions || {}).filter((item) => isEmpty(client[item.field]))
+
 const RESULTS = ['Bad', 'Good', 'Excellent']
 const CONVERSIONS = ['Instant Form', 'Landing page']
 const TASK_STATUSES = ['Pendiente', 'En progreso', 'Bloqueada', 'Completada']
@@ -50,7 +55,7 @@ function Cell({ value, type = 'text', options, canEdit, onSave, display, placeho
   if (empty && suggestion) {
     const label = /^https?:\/\//i.test(suggestion.suggested_value) ? shortUrl(suggestion.suggested_value) : suggestion.suggested_value
     return <div className="mb-suggestion" title={`${suggestion.slack_user_name ? `${suggestion.slack_user_name}: ` : ''}${suggestion.excerpt}`}>
-      <span className="mb-suggestion-label">{t('Sugerido desde Slack')}</span>
+      <span className={`mb-suggestion-label source-${suggestion.source || 'slack'}`}>{t(SOURCE_LABEL[suggestion.source] || SOURCE_LABEL.slack)}</span>
       <span className="mb-suggestion-value" data-no-translate>{label}</span>
       {canEdit && <span className="mb-suggestion-actions">
         <button type="button" className="text-button" disabled={saving} onClick={async () => { setSaving(true); try { await onSuggestion(suggestion, true) } catch { /* shown above */ } finally { setSaving(false) } }}>{t('Aplicar')}</button>
@@ -64,6 +69,23 @@ function Cell({ value, type = 'text', options, canEdit, onSave, display, placeho
   return <div className={`mb-cell ${canEdit ? 'editable' : ''} ${saving ? 'saving' : ''}`}>
     <span data-no-translate>{shown}</span>
     {canEdit && <button type="button" className="mb-edit" aria-label={t('Editar')} onClick={() => setEditing(true)}>✎</button>}
+  </div>
+}
+
+// "Brief 6/9": how much of the media buyer's brief is filled, what is missing, and a one-click apply
+// for the suggestions that fill the empty columns.
+function BriefProgress({ client, canEdit, applying, onApply }) {
+  const { t } = useLanguage()
+  const { done, total, missing } = client.brief
+  const suggestions = fillableSuggestions(client)
+  const tone = done === total ? 'complete' : done >= total - 2 ? 'almost' : 'low'
+  return <div className="mb-brief">
+    <span className={`mb-brief-pill ${tone}`} title={missing.length ? `${t('Falta')}: ${missing.map((field) => t(field.label)).join(', ')}` : t('Brief completo')}>
+      <span className="mb-brief-bar"><span style={{ width: `${(done / total) * 100}%` }} /></span>
+      {t('Brief')} <span data-no-translate>{done}/{total}</span>
+    </span>
+    {canEdit && suggestions.length > 0 && <button type="button" className="text-button mb-brief-apply" disabled={applying} onClick={() => onApply(suggestions)}>
+      {t('Aplicar')} <span data-no-translate>{suggestions.length}</span> {t(suggestions.length === 1 ? 'sugerencia' : 'sugerencias')}</button>}
   </div>
 }
 
@@ -135,6 +157,8 @@ export default function MediaBuyerPage() {
   const [resultFilter, setResultFilter] = useState('')
   const [conversionFilter, setConversionFilter] = useState('')
   const [search, setSearch] = useState('')
+  const [briefFilter, setBriefFilter] = useState('')
+  const [applying, setApplying] = useState(false)
   const canEdit = profile?.role === 'superadmin' || Boolean(profile?.permissions?.clients_edit)
 
   const load = useCallback(async () => {
@@ -158,6 +182,14 @@ export default function MediaBuyerPage() {
     const fresh = await loadMediaBuyerData(profile.id)
     setData(fresh)
   }, apply ? 'Sugerencia aplicada al dossier.' : 'Sugerencia descartada.')
+  // Apply every suggestion that fills an empty column, for one client or for all visible clients.
+  const applySuggestions = (list) => run(async () => {
+    setApplying(true)
+    try {
+      for (const item of list) await resolveDossierSuggestion(item.id, true)
+      setData(await loadMediaBuyerData(profile.id))
+    } finally { setApplying(false) }
+  }, list.length === 1 ? 'Sugerencia aplicada al dossier.' : 'Sugerencias aplicadas al dossier.')
   const addNote = (client, body) => run(async () => {
     await addClientComment({ clientId: client.id, profileId: profile.id, kind: 'update', body })
     replaceClient({ id: client.id, lastComment: { body: body.trim(), created_at: new Date().toISOString() } })
@@ -174,10 +206,11 @@ export default function MediaBuyerPage() {
     return clients.filter((client) => (statusFilter === 'all' || (statusFilter === 'launched' ? client.adStatus !== 'Draft' : client.adStatus === statusFilter))
       && (!resultFilter || (resultFilter === 'none' ? !client.ad_result_status : client.ad_result_status === resultFilter))
       && (!conversionFilter || (conversionFilter === 'none' ? !client.conversion_location : client.conversion_location === conversionFilter))
+      && (!briefFilter || (briefFilter === 'complete' ? client.brief.done === client.brief.total : client.brief.done < client.brief.total))
       && (!term || `${client.code} ${client.business_name}`.toLowerCase().includes(term)))
-  }, [clients, statusFilter, resultFilter, conversionFilter, search])
-  const missingCount = visible.filter((client) => !client.conversion_location || !client.facebook_page_url || !client.ad_creatives_link || !client.booking_calendar_link
-    || (client.conversion_location === 'Instant Form' ? !client.instant_form_name : !client.landing_page_url)).length
+  }, [clients, statusFilter, resultFilter, conversionFilter, briefFilter, search])
+  const missingCount = visible.filter((client) => client.brief.done < client.brief.total).length
+  const pendingSuggestions = visible.flatMap(fillableSuggestions)
 
   if (!data && !error) return <LoadingScreen label={t('Cargando vista Media Buyer…')} />
 
@@ -185,7 +218,12 @@ export default function MediaBuyerPage() {
     <header className="page-header">
       <div><p className="eyebrow">Ads · {t('Campañas')}</p><h2>{t('Campañas por cliente')}</h2>
         <p className="muted">{t('Los mismos datos del dossier: lo que cambies aquí se guarda en la ficha del cliente.')}</p></div>
-      <button className="secondary-button" type="button" onClick={() => downloadPmsCsv(visible)}>{t('Descargar Excel (CSV)')}</button>
+      <div className="header-actions">
+        {canEdit && pendingSuggestions.length > 0 && <button className="primary-button" type="button" disabled={applying}
+          onClick={() => applySuggestions(pendingSuggestions).catch(() => {})}>
+          {applying ? t('Aplicando…') : <>{t('Aplicar sugerencias')} (<span data-no-translate>{pendingSuggestions.length}</span>)</>}</button>}
+        <button className="secondary-button" type="button" onClick={() => downloadPmsCsv(visible)}>{t('Descargar Excel (CSV)')}</button>
+      </div>
     </header>
 
     <div className="mb-counters">
@@ -206,6 +244,9 @@ export default function MediaBuyerPage() {
       <select value={conversionFilter} onChange={(event) => setConversionFilter(event.target.value)}>
         <option value="">{t('Conversión: todas')}</option>{CONVERSIONS.map((value) => <option key={value} value={value}>{value}</option>)}<option value="none">{t('Sin definir')}</option>
       </select>
+      <select value={briefFilter} onChange={(event) => setBriefFilter(event.target.value)}>
+        <option value="">{t('Brief: todos')}</option><option value="incomplete">{t('Brief incompleto')}</option><option value="complete">{t('Brief completo')}</option>
+      </select>
       {missingCount > 0 && <span className="mb-missing-count">{missingCount} {t(missingCount === 1 ? 'cliente con datos por completar' : 'clientes con datos por completar')}</span>}
     </div>
 
@@ -222,7 +263,8 @@ export default function MediaBuyerPage() {
         <tbody>
           {visible.map((client) => <tr key={client.id}>
             <td className="mb-client"><Link to={`/clientes/${client.id}?tab=ads`} data-no-translate><strong>{client.code}</strong> {client.business_name}</Link>
-              {client.google_docs_url && <a className="mb-sub" href={client.google_docs_url} target="_blank" rel="noreferrer">{t('Onboarding')} ↗</a>}</td>
+              {client.google_docs_url && <a className="mb-sub" href={client.google_docs_url} target="_blank" rel="noreferrer">{t('Onboarding')} ↗</a>}
+              <BriefProgress client={client} canEdit={canEdit} applying={applying} onApply={(list) => applySuggestions(list).catch(() => {})} /></td>
             <td><Cell value={client.ad_account_name} canEdit={canEdit} placeholder={client.meta_ad_account_id || ''} suggestion={client.suggestions?.ad_account_name} onSuggestion={(item, apply) => decideSuggestion(client, item, apply)} onSave={(value) => saveField(client, { ad_account_name: value })} />
               {client.meta_ad_account_id && <small className="mb-sub" data-no-translate>ID {client.meta_ad_account_id}</small>}</td>
             <td><StatusCell client={client} canEdit={canEdit} onChange={saveStatus} /></td>

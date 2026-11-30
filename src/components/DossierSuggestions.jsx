@@ -3,6 +3,8 @@ import { useAuth } from '../auth/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
 import { loadDossierSuggestions, resolveDossierSuggestion } from '../services/opsService'
 
+const SOURCE_NAMES = { dossier: 'Del dossier', ghl: 'Desde GHL', drive: 'Desde Drive' }
+
 // Dossier values the team wrote in the client's Slack channel (pixel ID, landing page, budget…).
 // TOPS proposes them; nothing changes in the dossier until someone applies them here.
 
@@ -70,8 +72,8 @@ export default function DossierSuggestions({ clientId, onApplied, compact = fals
 
   return <section className={`dossier-suggestions ${compact ? 'compact' : ''} ${className}`}>
     <div className="dossier-suggestions-head">
-      <h3>📥 {t('Slack sugiere actualizar el dossier')} <small>{items?.length || 0}</small></h3>
-      <p className="muted">{t('Datos que el equipo escribió en el canal de Slack del cliente. Revisa y aplica solo los correctos.')}</p>
+      <h3>📥 {t('Sugerencias para el dossier')} <small>{items?.length || 0}</small></h3>
+      <p className="muted">{t('Datos que el equipo escribió en Slack o que TP OPS encontró en el dossier, GHL o Drive. Revisa y aplica solo los correctos.')}</p>
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}
     <ul>{(items || []).map((item) => <li key={item.id}>
@@ -84,7 +86,7 @@ export default function DossierSuggestions({ clientId, onApplied, compact = fals
         </span>
         {item.excerpt && <blockquote data-no-translate>{item.excerpt.length > 220 ? `${item.excerpt.slice(0, 217)}…` : item.excerpt}</blockquote>}
         <small>
-          <span data-no-translate>{item.slack_user_name || t('Equipo')}</span> · {when(item.created_at)}
+          <span data-no-translate>{item.slack_user_name || t('Equipo')}</span>{item.source && item.source !== 'slack' && <> · {t(SOURCE_NAMES[item.source] || item.source)}</>} · {when(item.created_at)}
           {item.source_url && <> · <a href={item.source_url} target="_blank" rel="noreferrer">{t('Ver en Slack')}</a></>}
         </small>
       </div>
