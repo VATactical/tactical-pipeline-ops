@@ -14,6 +14,23 @@ const PAYMENT_ERROR = /^payment error|payment (error|method|declin|fail)|m[eé]t
 
 export const AD_STATUSES = ['Active', 'Paused', 'Payment Error', 'Draft']
 
+// The media buyer's brief: the columns he needs filled before launching a campaign.
+export const BRIEF_FIELDS = [
+  { key: 'ad_account', label: 'Cuenta publicitaria', done: (c) => Boolean(c.ad_account_name || c.meta_ad_account_id) },
+  { key: 'conversion_location', label: 'Conversión', done: (c) => Boolean(c.conversion_location) },
+  { key: 'form_or_landing', label: 'Instant Form / landing', done: (c) => Boolean(c.conversion_location === 'Instant Form' ? c.instant_form_name : c.landing_page_url) },
+  { key: 'facebook_page_url', label: 'Página de Facebook', done: (c) => Boolean(c.facebook_page_url) },
+  { key: 'daily_budget', label: 'Gasto diario', done: (c) => Number(c.daily_budget) > 0 },
+  { key: 'ads_targeting_address', label: 'Ubicación', done: (c) => Boolean(c.ads_targeting_address) },
+  { key: 'targeting_radius_miles', label: 'Radio', done: (c) => Number(c.targeting_radius_miles) > 0 },
+  { key: 'ad_creatives_link', label: 'Creativos', done: (c) => Boolean(c.ad_creatives_link) },
+  { key: 'booking_calendar_link', label: 'Calendario', done: (c) => Boolean(c.booking_calendar_link) },
+]
+export function briefOf(client) {
+  const missing = BRIEF_FIELDS.filter((field) => !field.done(client))
+  return { done: BRIEF_FIELDS.length - missing.length, total: BRIEF_FIELDS.length, missing }
+}
+
 // TP OPS status -> the buyer's "Ad Status".
 export function adStatusOf(client) {
   if (client.status === 'ADS LIVE' || client.status === 'CRUISE CONTROL') return 'Active'
@@ -28,7 +45,7 @@ export async function loadMediaBuyerData(profileId) {
       .order('created_at', { ascending: false }).limit(400),
     supabase.from('tasks').select('id, client_id, title, comments, priority, due_at, status, clients(code, business_name)')
       .eq('assigned_to', profileId).neq('status', 'Completada').order('due_at', { ascending: true, nullsFirst: false }),
-    supabase.from('client_dossier_suggestions').select('id, client_id, field, suggested_value, excerpt, slack_user_name, source_url, created_at')
+    supabase.from('client_dossier_suggestions').select('id, client_id, field, suggested_value, excerpt, slack_user_name, source, source_url, created_at')
       .eq('status', 'pending').order('created_at', { ascending: false }),
     supabase.from('client_status_signals').select('id, client_id, signal, excerpt, slack_user_name, created_at')
       .eq('status', 'pending').order('created_at', { ascending: false }),
@@ -44,7 +61,7 @@ export async function loadMediaBuyerData(profileId) {
     if (!suggestions.has(key)) suggestions.set(key, item)
   }
   const clients = (clientsResult.data || []).map((client) => ({
-    ...client, adStatus: adStatusOf(client), lastComment: latestComment.get(client.id) || null,
+    ...client, adStatus: adStatusOf(client), brief: briefOf(client), lastComment: latestComment.get(client.id) || null,
     signals: (signalsResult.data || []).filter((item) => item.client_id === client.id),
     suggestions: Object.fromEntries([...suggestions.values()].filter((item) => item.client_id === client.id).map((item) => [item.field, item])),
   }))
@@ -55,7 +72,7 @@ export async function updateBuyerField(clientId, changes) {
   const { data, error } = await supabase.from('clients').update({ ...changes, updated_at: new Date().toISOString() })
     .eq('id', clientId).select(CLIENT_FIELDS).single()
   if (error) throw error
-  return { ...data, adStatus: adStatusOf(data) }
+  return { ...data, adStatus: adStatusOf(data), brief: briefOf(data) }
 }
 
 // Active <-> Paused <-> Payment Error. Pausing needs a reason (the same rule as the dossier).

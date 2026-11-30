@@ -3699,3 +3699,36 @@ html[data-theme='dark'] .checklist-template-list > li { background: #f7f9fa; }
 .cp-metric { display: grid; gap: .3rem; align-content: start; padding: .6rem .7rem; border: 1px solid #e3eaf0; border-radius: 10px; background: #fff; }
 .cp-metric > span:first-child { font-size: .72rem; font-weight: 700; color: #6a7c8e; text-transform: uppercase; letter-spacing: .04em; }
 .cp-ads { margin-top: .25rem; }
+
+/* Campaigns: media buyer brief progress and suggestion sources */
+.mb-brief { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .35rem; }
+.mb-brief-pill { display: inline-flex; align-items: center; gap: .35rem; padding: .12rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 700; border: 1px solid transparent; white-space: nowrap; }
+.mb-brief-pill.complete { background: #e6f6ef; color: #12734f; border-color: #b6e4cf; }
+.mb-brief-pill.almost { background: #fff6e3; color: #7a5500; border-color: #ecd49a; }
+.mb-brief-pill.low { background: #fdeceb; color: #a12d2d; border-color: #f1c0bd; }
+.mb-brief-bar { display: inline-block; width: 34px; height: 5px; border-radius: 999px; background: #00000014; overflow: hidden; }
+.mb-brief-bar > span { display: block; height: 100%; background: currentColor; }
+.mb-brief-apply { font-size: .74rem; }
+.mb-suggestion-label.source-dossier { color: #1e5ea8; }
+.mb-suggestion-label.source-ghl { color: #6b3fa0; }
+.mb-suggestion-label.source-drive { color: #12734f; }
+
+/* Performance: funnel steps and the "call now" list */
+.hr-funnel { display: flex; gap: 3px; list-style: none; margin: .45rem 0 0; padding: 0; }
+.hr-step { display: grid; gap: 1px; min-width: 52px; padding: .2rem .35rem; border-radius: 6px; background: #f1f4f7; color: #55677a; font-size: .68rem; line-height: 1.15; position: relative; }
+.hr-step + .hr-step::before { content: '›'; position: absolute; left: -6px; top: 50%; transform: translateY(-50%); color: #9aa9b7; font-size: .8rem; }
+.hr-step strong { font-size: .76rem; font-variant-numeric: tabular-nums; }
+.hr-step-label { text-transform: uppercase; letter-spacing: .04em; font-weight: 700; opacity: .8; }
+.hr-step.good { background: #e6f6ef; color: #12734f; }
+.hr-step.warn { background: #fff6e3; color: #7a5500; }
+.hr-step.bad { background: #fdeceb; color: #a12d2d; }
+.hr-step.broken { outline: 2px solid currentColor; outline-offset: -2px; }
+.client-performance .hr-funnel { margin: 0; }
+.client-performance .hr-step { min-width: 80px; padding: .35rem .55rem; font-size: .74rem; }
+.client-performance .hr-step strong { font-size: .95rem; }
+.hr-waiting { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr; gap: 1rem; border-color: #f1c0bd; background: #fff8f7; }
+.hr-waiting h3 { margin: 0 0 .25rem; font-size: 1.05rem; }
+.hr-waiting ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .45rem; align-content: start; }
+.hr-waiting li { display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .6rem; border: 1px solid #f1c0bd; border-radius: 999px; background: #fff; font-size: .82rem; }
+.hr-waiting li small { color: #a12d2d; }
+@media (max-width: 760px) { .hr-waiting { grid-template-columns: 1fr; } }

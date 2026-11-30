@@ -3,7 +3,14 @@ import { Link } from 'react-router-dom'
 import { useLanguage } from '../i18n/LanguageContext'
 import LoadingScreen from '../components/LoadingScreen'
 import { THRESHOLDS, loadHookRateData, tone } from '../services/hookRateService'
-import { AdsTable, DIAGNOSES, FollowupCell, Metric, count, money, pct } from '../components/AdPerformance'
+import { AdsTable, DIAGNOSES, FollowupCell, FunnelSteps, Metric, count, money, pct } from '../components/AdPerformance'
+
+// Problems first (red, then yellow), then healthy, then clients with little or no data; by spend inside each group.
+const TONE_ORDER = { bad: 0, warn: 1, good: 2 }
+const ageOf = (iso) => {
+  const minutes = Math.max(0, (Date.now() - new Date(iso).getTime()) / 60000)
+  return minutes >= 1440 ? `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h` : `${Math.floor(minutes / 60)}h ${Math.floor(minutes % 60)}m`
+}
 
 const T = THRESHOLDS
 const FILTERS = [
@@ -36,8 +43,11 @@ export default function HookRatePage() {
     return clients
       .filter((client) => filter === 'all' || (filter === 'problems' ? ['bad', 'warn'].includes(client.diagnosis.tone) : client.summary.impressions > 0))
       .filter((client) => !term || `${client.code} ${client.business_name}`.toLowerCase().includes(term))
-      .sort((a, b) => b.summary.spend - a.summary.spend)
+      .sort((a, b) => (TONE_ORDER[a.diagnosis.tone] ?? 3) - (TONE_ORDER[b.diagnosis.tone] ?? 3) || b.summary.spend - a.summary.spend)
   }, [clients, filter, search])
+  // Every lead still waiting for a first call, oldest first.
+  const waitingLeads = useMemo(() => clients.flatMap((client) => client.followup.waiting.map((lead) => ({ client, lead })))
+    .sort((a, b) => new Date(a.lead.lead_created_at) - new Date(b.lead.lead_created_at)), [clients])
   const totals = useMemo(() => {
     const withData = clients.filter((client) => client.summary.impressions > 0)
     return {
@@ -68,6 +78,16 @@ export default function HookRatePage() {
       <div className="mb-counter"><span>{t('Gasto 7 días')}</span><strong data-no-translate>{money(totals.spend)}</strong></div>
       <div className={`mb-counter ${totals.waiting ? 'payment' : ''}`}><span>{t('Leads sin llamar')}</span><strong data-no-translate>{totals.waiting}</strong></div>
     </div>
+
+    {waitingLeads.length > 0 && <section className="content-card hr-waiting" role="alert">
+      <div><p className="eyebrow">{t('Llamar ahora')}</p><h3>{t('Leads sin llamada en GHL')}</h3>
+        <p className="muted">{t('Más de una hora sin llamada saliente. Avisa al contratista o llámalos desde LeadConnector.')}</p></div>
+      <ul>{waitingLeads.map(({ client, lead }) => <li key={`${client.id}-${lead.lead_name}-${lead.lead_created_at}`}>
+        <Link to={`/clientes/${client.id}?tab=ads`} data-no-translate><strong>{client.code}</strong></Link>
+        <span data-no-translate>{lead.lead_name}</span>
+        <small><span data-no-translate>⏱ {ageOf(lead.lead_created_at)}</span>{lead.replied ? <> · {t('respondió por SMS')}</> : ''}</small>
+      </li>)}</ul>
+    </section>}
 
     <details className="content-card hr-legend">
       <summary>{t('Cómo leer esta tabla')}</summary>
@@ -108,7 +128,8 @@ export default function HookRatePage() {
                   <small className="mb-sub">{t(client.status)}</small></td>
                 <td className="hr-diagnosis"><span className={`mb-pill ${client.diagnosis.tone === 'warn' ? 'paused' : client.diagnosis.tone || 'draft'}`}>{t(diagnosis.label)}</span>
                   <small className="mb-sub">{t(diagnosis.action)}</small>
-                  {client.followUpLeak && <small className="mb-sub hr-low">{t('También el seguimiento: pocos leads de GHL agendan cita.')}</small>}</td>
+                  {client.followUpLeak && <small className="mb-sub hr-low">{t('También el seguimiento: pocos leads de GHL agendan cita.')}</small>}
+                  {s.impressions > 0 && <FunnelSteps summary={s} diagnosisKey={client.diagnosis.key} />}</td>
                 <td>{s.videoImpressions ? <Metric value={s.hookRate} format={pct} toneClass={s.videoImpressions >= T.minImpressions ? tone(s.hookRate, T.hookGood, T.hookOk) : ''} /> : <span className="mb-muted">—</span>}</td>
                 <td>{s.videoImpressions ? <Metric value={s.holdRate} format={pct} toneClass={s.videoImpressions >= T.minImpressions ? tone(s.holdRate, T.holdGood, T.holdOk) : ''} /> : <span className="mb-muted">—</span>}</td>
                 <td><Metric value={s.ctr} format={pct} toneClass={enough ? tone(s.ctr, T.ctrGood, T.ctrOk) : ''} /></td>
