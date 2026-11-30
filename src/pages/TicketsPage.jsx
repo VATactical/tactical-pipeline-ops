@@ -259,7 +259,7 @@ export default function TicketsPage() {
     <header className="page-header">
       <div><p className="eyebrow">{t('Seguimiento de clientes')}</p><h2>{t('Tickets')}</h2><p className="muted">{t('Registra el responsable, estado y próximo seguimiento de cada ticket.')}</p></div>
       <div className="header-actions">
-        <button className="secondary-button" type="button" disabled={syncing} onClick={handleSlackSync} title={t('Trae los tickets que Viktor registra en #blocked-accounts-and-pending-tasks')}>{syncing ? t('Sincronizando…') : t('Sincronizar con Slack')}</button>
+        <button className="secondary-button" type="button" disabled={syncing} onClick={handleSlackSync} title={t('Sincroniza con la lista de tickets de Viktor en Slack (en ambos sentidos)')}>{syncing ? t('Sincronizando…') : t('Sincronizar con Slack')}</button>
         <button className="primary-button" type="button" onClick={openCreate}>{t('Nuevo ticket')}</button>
       </div>
     </header>
@@ -327,10 +327,12 @@ export default function TicketsPage() {
                 : <span key={client.code}>{client.code} · {client.businessName}</span>)}</div>}
 
             {selectedTicket.source === 'slack' && <div className="ticket-slack-panel">
-              <p className="eyebrow">{t('Último estado en Slack (Viktor)')}</p>
+              <p className="eyebrow">{t('Lista de tickets de Viktor')}</p>
               {selectedTicket.slack_summary ? <LinkifiedText text={selectedTicket.slack_summary} /> : <p>—</p>}
               <div>
                 {selectedTicket.slack_owner_name && <span>👤 <span data-no-translate>{selectedTicket.slack_owner_name}</span></span>}
+                {selectedTicket.slack_waiting_on && <span>⏳ {t('Esperando')}: <span data-no-translate>{selectedTicket.slack_waiting_on}</span></span>}
+                {selectedTicket.slack_due && <span>📅 {t('Vence')}: {formatDate(selectedTicket.slack_due, locale)}</span>}
                 {selectedTicket.slack_synced_at && <span>{t('Sincronizado')}: {formatDate(selectedTicket.slack_synced_at.slice(0, 10), locale)}</span>}
                 {selectedTicket.source_url && <a href={selectedTicket.source_url} target="_blank" rel="noreferrer">{t('Ver en Slack')} ↗</a>}
               </div>
