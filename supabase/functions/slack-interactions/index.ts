@@ -12,7 +12,7 @@ import { eodPlainText, reportDay } from "./eod.ts";
 // Slack signs every request: it is checked with the SLACK_SIGNING_SECRET secret. Uses SLACK_BOT_TOKEN
 // for the permalink and names.
 
-const APP_URL = "https://app.tacticalpipeline.com";
+const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://ops.tacticalpipeline.com";
 const SLACK_API = "https://slack.com/api";
 const encoder = new TextEncoder();
 

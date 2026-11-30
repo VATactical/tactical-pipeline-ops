@@ -12,7 +12,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.116.0";
 // The board card already exists: every new client starts on the lifecycle board.
 // Caller: a signed-in TP OPS user who can edit clients.
 
-const APP_URL = "https://app.tacticalpipeline.com";
+const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://ops.tacticalpipeline.com";
 const WORKSPACE_URL = Deno.env.get("SLACK_WORKSPACE_URL") || "https://tacticalpipel-cck5989.slack.com";
 const DRIVE_PARENT = Deno.env.get("GOOGLE_DRIVE_CLIENTS_FOLDER_ID") || "0AD5rcMKpkAS1Uk9PVA";
 const SUBFOLDERS = ["Images", "Documents", "VIDEOS ( Raw Videos )", "Ad Creatives"];

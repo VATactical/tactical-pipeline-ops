@@ -213,7 +213,7 @@ async function notifyOperations(supabase: ReturnType<typeof adminClient>, client
 // #onboarding in Slack. The insert fires the slack-bridge outbox right away; dedupe_key keeps
 // a retried GHL delivery from posting twice. A Slack failure never fails the import.
 const ONBOARDING_CHANNEL = Deno.env.get("SLACK_ONBOARDING_CHANNEL") || "C0C3LEA2CK0";
-const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://app.tacticalpipeline.com";
+const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://ops.tacticalpipeline.com";
 const slackText = (input: unknown, max = 160) => text(input, max).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const MISSING_CHECKS: [string, string][] = [
   ["meta_ad_account_id", "Meta ad account"], ["meta_business_portfolio_id", "Business portfolio"], ["daily_budget", "Daily budget"],

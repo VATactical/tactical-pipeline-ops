@@ -2,7 +2,7 @@
 
 ## Dominios y rutas
 
-La aplicación usa el subdominio `app.tacticalpipeline.com`; el sitio institucional se sirve en `www.tacticalpipeline.com`. Mantén sus registros DNS y destinos de hosting separados. Este proyecto no administra el DNS del dominio y no contiene una fuente de verdad de los registros actuales.
+La aplicación usa el subdominio `ops.tacticalpipeline.com`; el sitio institucional se sirve en `www.tacticalpipeline.com`. Mantén sus registros DNS y destinos de hosting separados. Este proyecto no administra el DNS del dominio y no contiene una fuente de verdad de los registros actuales.
 
 La aplicación usa React Router en el navegador. `public/.htaccess` redirige las rutas que no son archivos a `index.html`, necesario para que una ruta directa como `/login` o `/clientes` funcione al actualizar la página.
 
@@ -11,8 +11,8 @@ La aplicación usa React Router en el navegador. `public/.htaccess` redirige las
 Ejecuta desde una terminal con acceso a internet:
 
 ```sh
-curl -fsS -o /dev/null -w "app login: %{http_code} %{url_effective}\n" https://app.tacticalpipeline.com/login
-curl -fsS -o /dev/null -w "app client route: %{http_code} %{url_effective}\n" https://app.tacticalpipeline.com/clientes
+curl -fsS -o /dev/null -w "app login: %{http_code} %{url_effective}\n" https://ops.tacticalpipeline.com/login
+curl -fsS -o /dev/null -w "app client route: %{http_code} %{url_effective}\n" https://ops.tacticalpipeline.com/clientes
 curl -fsS -o /dev/null -w "main website: %{http_code} %{url_effective}\n" https://www.tacticalpipeline.com/
 ```
 
@@ -28,4 +28,4 @@ Para aislar DNS del hosting, compara los registros `A`, `AAAA` y `CNAME` de `app
 4. Si la resolución de `app` cambió, restaura únicamente el registro anterior de `app` desde el historial/exportación del proveedor y espera el TTL. No cambies `@` ni `www` como parte de esa recuperación.
 5. Una vez que el HTML vuelva a servir, valida inicio de sesión, lectura del dossier y el webhook de onboarding por separado. Revisa logs de hosting y Supabase Edge Functions para identificar fallos de backend.
 
-No se cambió DNS ni se desplegó esta rama. Desde la herramienta disponible pude confirmar que `www.tacticalpipeline.com` sirve el sitio principal y que contiene un enlace a `app.tacticalpipeline.com`; el lector web no pudo abrir el subdominio de la app ni el dominio raíz. Eso no confirma una caída: el lector puede no tener acceso al sitio. Verifica esos endpoints desde una red normal antes de cambiar DNS.
+No se cambió DNS ni se desplegó esta rama. Desde la herramienta disponible pude confirmar que `www.tacticalpipeline.com` sirve el sitio principal y que contiene un enlace a `ops.tacticalpipeline.com`; el lector web no pudo abrir el subdominio de la app ni el dominio raíz. Eso no confirma una caída: el lector puede no tener acceso al sitio. Verifica esos endpoints desde una red normal antes de cambiar DNS.
