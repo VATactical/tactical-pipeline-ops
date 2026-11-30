@@ -40,16 +40,20 @@ export function diagnose(summary) {
   return { key: 'healthy', tone: 'good' }
 }
 
-export async function loadHookRateData() {
+// Loads the performance rows for every active client, or only for one (the dossier's Campaign tab).
+export async function loadHookRateData(clientId = null) {
   const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString()
+  const scoped = (query) => (clientId ? query.eq('client_id', clientId) : query)
   const [clientsResult, adsResult, ghlResult, followupsResult, followupStatusResult] = await runWithSessionRetry(() => Promise.all([
-    supabase.from('clients').select('id, code, business_name, status, meta_ad_account_id').eq('archived', false).order('code'),
-    supabase.from('client_ad_hook_rate_7d').select('*').order('spend', { ascending: false }),
-    supabase.from('client_ghl_metrics').select('client_id, period_start, period_end, leads, appointments_booked')
+    clientId
+      ? supabase.from('clients').select('id, code, business_name, status, meta_ad_account_id').eq('id', clientId)
+      : supabase.from('clients').select('id, code, business_name, status, meta_ad_account_id').eq('archived', false).order('code'),
+    scoped(supabase.from('client_ad_hook_rate_7d').select('*')).order('spend', { ascending: false }),
+    scoped(supabase.from('client_ghl_metrics').select('client_id, period_start, period_end, leads, appointments_booked'))
       .order('period_start', { ascending: false }).limit(400),
-    supabase.from('client_lead_followups').select('client_id, lead_name, lead_created_at, first_call_at, replied')
+    scoped(supabase.from('client_lead_followups').select('client_id, lead_name, lead_created_at, first_call_at, replied'))
       .gte('lead_created_at', weekAgo).order('lead_created_at', { ascending: false }),
-    supabase.from('client_followup_sync_status').select('client_id, ok, error, checked_at'),
+    scoped(supabase.from('client_followup_sync_status').select('client_id, ok, error, checked_at')),
   ]))
   const error = clientsResult.error || adsResult.error || ghlResult.error
   if (error) throw error

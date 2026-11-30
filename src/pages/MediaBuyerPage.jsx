@@ -183,7 +183,7 @@ export default function MediaBuyerPage() {
 
   return <section className="media-buyer-page">
     <header className="page-header">
-      <div><p className="eyebrow">{t('Media Buyer')}</p><h2>{t('Campañas por cliente')}</h2>
+      <div><p className="eyebrow">Ads · {t('Campañas')}</p><h2>{t('Campañas por cliente')}</h2>
         <p className="muted">{t('Los mismos datos del dossier: lo que cambies aquí se guarda en la ficha del cliente.')}</p></div>
       <button className="secondary-button" type="button" onClick={() => downloadPmsCsv(visible)}>{t('Descargar Excel (CSV)')}</button>
     </header>
@@ -221,7 +221,7 @@ export default function MediaBuyerPage() {
         </tr></thead>
         <tbody>
           {visible.map((client) => <tr key={client.id}>
-            <td className="mb-client"><Link to={`/clientes/${client.id}`} data-no-translate><strong>{client.code}</strong> {client.business_name}</Link>
+            <td className="mb-client"><Link to={`/clientes/${client.id}?tab=ads`} data-no-translate><strong>{client.code}</strong> {client.business_name}</Link>
               {client.google_docs_url && <a className="mb-sub" href={client.google_docs_url} target="_blank" rel="noreferrer">{t('Onboarding')} ↗</a>}</td>
             <td><Cell value={client.ad_account_name} canEdit={canEdit} placeholder={client.meta_ad_account_id || ''} suggestion={client.suggestions?.ad_account_name} onSuggestion={(item, apply) => decideSuggestion(client, item, apply)} onSave={(value) => saveField(client, { ad_account_name: value })} />
               {client.meta_ad_account_id && <small className="mb-sub" data-no-translate>ID {client.meta_ad_account_id}</small>}</td>

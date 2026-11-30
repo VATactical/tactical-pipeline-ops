@@ -39,8 +39,7 @@ const MyAccountPage = lazyWithRetry(() => import('./pages/MyAccountPage'), 'my-a
 const TeamDirectoryPage = lazyWithRetry(() => import('./pages/TeamDirectoryPage'), 'team-directory')
 const CompanyPage = lazyWithRetry(() => import('./pages/CompanyPage'), 'company')
 const ChecklistTemplatePage = lazyWithRetry(() => import('./pages/ChecklistTemplatePage'), 'checklist-template')
-const MediaBuyerPage = lazyWithRetry(() => import('./pages/MediaBuyerPage'), 'media-buyer')
-const HookRatePage = lazyWithRetry(() => import('./pages/HookRatePage'), 'hook-rate')
+const AdsPage = lazyWithRetry(() => import('./pages/AdsPage'), 'ads')
 
 class AppErrorBoundary extends React.Component {
   constructor(props) {
@@ -81,8 +80,10 @@ export default function App() {
                 <Route path="equipo" element={<TeamPage />} />
               </Route>
               <Route element={<ProtectedRoute allowedPermissions={['media_buyer_view']} />}>
-                <Route path="media-buyer" element={<MediaBuyerPage />} />
-                <Route path="hook-rate" element={<HookRatePage />} />
+                <Route path="ads" element={<AdsPage />} />
+                {/* Old addresses (Slack messages link to /hook-rate). */}
+                <Route path="media-buyer" element={<Navigate to="/ads?tab=campanas" replace />} />
+                <Route path="hook-rate" element={<Navigate to="/ads?tab=rendimiento" replace />} />
               </Route>
               <Route element={<ProtectedRoute allowedPermissions={['operations_admin']} />}>
                 <Route path="mi-empresa" element={<CompanyPage />} />
