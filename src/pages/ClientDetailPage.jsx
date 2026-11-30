@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import LoadingScreen from '../components/LoadingScreen'
 import AdsReportsPanel from '../components/AdsReportsPanel'
 import GhlMetricsPanel from '../components/GhlMetricsPanel'
+import { ClientPerformancePanel } from '../components/AdPerformance'
 import { NavIcon, usePageTrail } from '../components/navigation'
 import ClientOpsPanel from '../components/ClientOpsPanel'
 import StepEvidence from '../components/StepEvidence'
@@ -156,7 +157,7 @@ export default function ClientDetailPage() {
   const tabs = [
     ['dossier', 'Dossier'],
     ['checklist', 'Checklist'],
-    ['ads', 'Ads'],
+    ['ads', 'Campaña'],
     ['notes', 'Bitácora y notas'],
     ['audit', 'Auditoría'],
   ]
@@ -580,6 +581,7 @@ export default function ClientDetailPage() {
     {pauseOpen && <form className="content-card ads-pause-form client-tab-section tab-ads" onSubmit={pauseAds}><div><p className="eyebrow">Pausar campaña</p><h3>¿Por qué se pausarán los ADS?</h3><p className="muted">El motivo quedará visible en el cliente y en el historial.</p></div><label>Motivo de pausa<textarea rows="4" maxLength="2000" value={pauseReason} onChange={(event) => setPauseReason(event.target.value)} placeholder="Ej. CPL alto, método de pago rechazado o esperando aprobación del cliente…" required /></label><div className="section-actions"><button className="secondary-button" type="button" disabled={saving} onClick={() => { setPauseOpen(false); setPauseReason('') }}>Cancelar</button><button className="danger-button" disabled={saving}>{saving ? 'Pausando…' : 'Confirmar pausa'}</button></div></form>}
     {client.status === 'ADS PAUSED' && <section className="content-card ads-pause-summary client-tab-section tab-ads"><div><p className="eyebrow">ADS PAUSED</p><h3>Campaña pausada</h3><p data-no-translate>{client.ads_pause_reason}</p><small>{client.ads_paused_at ? t(`Pausada el ${new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(client.ads_paused_at))}`) : ''}</small></div>{canEdit && <button className="primary-button compact-button" type="button" disabled={saving} onClick={resumeAds}>{saving ? 'Reactivando…' : 'Reactivar ADS'}</button>}</section>}
     <div className="client-tab-section tab-ads">
+      {activeTab === 'ads' && <ClientPerformancePanel clientId={client.id} />}
       <GhlMetricsPanel client={client} canEdit={canEdit} onClientUpdated={() => refresh()} />
       <AdsReportsPanel client={client} canEdit={canEdit} />
     </div>

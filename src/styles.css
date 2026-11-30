@@ -3686,3 +3686,16 @@ html[data-theme='dark'] .checklist-template-list > li { background: #f7f9fa; }
 .hr-ad-name { display: block; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hr-ads-table tr.hr-inactive td { opacity: .6; }
 .hr-low { color: #7a5500; }
+
+/* Ads page tabs and the Campaign tab performance block */
+.ads-page { display: grid; gap: 1rem; }
+.ads-tabs { display: inline-flex; gap: .25rem; padding: .25rem; border: 1px solid #d8e1ea; border-radius: 999px; background: #fff; justify-self: start; }
+.ads-tabs button { border: 0; background: transparent; padding: .4rem 1rem; border-radius: 999px; font-weight: 700; color: #4d6175; cursor: pointer; }
+.ads-tabs button.active { background: #0e81aa; color: #fff; }
+.client-performance { display: grid; gap: .9rem; margin-bottom: 1rem; }
+.client-performance .section-heading { margin-bottom: 0; }
+.client-performance .hr-low { margin: .25rem 0 0; font-size: .85rem; }
+.cp-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: .6rem; }
+.cp-metric { display: grid; gap: .3rem; align-content: start; padding: .6rem .7rem; border: 1px solid #e3eaf0; border-radius: 10px; background: #fff; }
+.cp-metric > span:first-child { font-size: .72rem; font-weight: 700; color: #6a7c8e; text-transform: uppercase; letter-spacing: .04em; }
+.cp-ads { margin-top: .25rem; }
