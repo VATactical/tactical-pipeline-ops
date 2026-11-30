@@ -3666,3 +3666,23 @@ html[data-theme='dark'] .checklist-template-list > li { background: #f7f9fa; }
 .checklist-template-form input,
 .checklist-template-form select { width: 100%; min-height: 2.4rem; padding: .45rem .65rem; border: 1px solid #cfdbe6; border-radius: 9px; background: #fff; color: #17293b; font: inherit; font-weight: 500; }
 .checklist-template-form { margin: 0; }
+
+/* Hook rate tracker */
+.hook-rate-page .hr-sync { margin-top: .25rem; font-size: .8rem; }
+.hr-legend { margin: 0 0 1rem; padding: .8rem 1.1rem; }
+.hr-legend summary { cursor: pointer; font-weight: 700; color: #33475b; }
+.hr-legend ul { margin: .6rem 0 0; padding-left: 1.1rem; font-size: .84rem; color: #4d6175; display: grid; gap: .3rem; }
+.hr-metric { display: inline-block; min-width: 3.6rem; padding: .1rem .45rem; border-radius: 6px; font-weight: 700; font-variant-numeric: tabular-nums; color: #33475b; }
+.hr-metric.good { background: #e6f6ef; color: #12734f; }
+.hr-metric.warn { background: #fff6e3; color: #7a5500; }
+.hr-metric.bad { background: #fdeceb; color: #a12d2d; }
+.hr-table td { vertical-align: middle; }
+.hr-table .hr-diagnosis { min-width: 240px; max-width: 320px; }
+.hr-table .hr-diagnosis .mb-sub { white-space: normal; line-height: 1.35; margin-top: .25rem; }
+.hr-table tr.hr-open > td { background: #f5f8fb; }
+.hr-ads-row > td { padding: 0 .6rem .8rem 1.4rem !important; background: #f5f8fb; }
+.hr-ads-table { background: #fff; border: 1px solid #d8e1ea; border-radius: 8px; }
+.hr-ads-table td:first-child, .hr-ads-table th:first-child { position: static; box-shadow: none; }
+.hr-ad-name { display: block; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hr-ads-table tr.hr-inactive td { opacity: .6; }
+.hr-low { color: #7a5500; }

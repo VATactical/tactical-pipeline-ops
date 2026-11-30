@@ -40,6 +40,7 @@ const TeamDirectoryPage = lazyWithRetry(() => import('./pages/TeamDirectoryPage'
 const CompanyPage = lazyWithRetry(() => import('./pages/CompanyPage'), 'company')
 const ChecklistTemplatePage = lazyWithRetry(() => import('./pages/ChecklistTemplatePage'), 'checklist-template')
 const MediaBuyerPage = lazyWithRetry(() => import('./pages/MediaBuyerPage'), 'media-buyer')
+const HookRatePage = lazyWithRetry(() => import('./pages/HookRatePage'), 'hook-rate')
 
 class AppErrorBoundary extends React.Component {
   constructor(props) {
@@ -81,6 +82,7 @@ export default function App() {
               </Route>
               <Route element={<ProtectedRoute allowedPermissions={['media_buyer_view']} />}>
                 <Route path="media-buyer" element={<MediaBuyerPage />} />
+                <Route path="hook-rate" element={<HookRatePage />} />
               </Route>
               <Route element={<ProtectedRoute allowedPermissions={['operations_admin']} />}>
                 <Route path="mi-empresa" element={<CompanyPage />} />
