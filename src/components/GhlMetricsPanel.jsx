@@ -28,7 +28,7 @@ function currentCycle(anchor, days, today = localToday()) {
 export default function GhlMetricsPanel({ client, canEdit, onClientUpdated }) {
   const { profile } = useAuth()
   const { t, locale } = useLanguage()
-  const canManageToken = profile?.role === 'superadmin'
+  const canManageToken = profile?.role === 'superadmin' || Boolean(profile?.permissions?.integrations_manage)
   const [metrics, setMetrics] = useState([])
   const [tokenConfigured, setTokenConfigured] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
