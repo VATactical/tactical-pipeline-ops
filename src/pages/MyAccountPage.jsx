@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import TeamAvatar, { teamAvatars } from '../components/TeamAvatar'
 import { useLanguage } from '../i18n/LanguageContext'
+import { startGuidedTour } from '../components/GuidedTour'
 import { changeMyPassword, updateMyProfile } from '../services/profileService'
 
 const fallbackZones = ['America/Managua', 'Africa/Lagos', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Mexico_City', 'America/Bogota', 'America/Lima', 'America/Sao_Paulo', 'Europe/Madrid', 'Europe/London', 'Asia/Dubai']
@@ -13,7 +14,7 @@ const formatLocalTime = (timezone, language) => {
 
 export default function MyAccountPage() {
   const { profile, user, refreshProfile } = useAuth()
-  const { language } = useLanguage()
+  const { language, t } = useLanguage()
   const [form, setForm] = useState({ timezone: profile.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone, slackContact: profile.slack_contact || '', whatsappContact: profile.whatsapp_contact || '', avatarId: profile.avatar_url || 'steel', preferredLanguage: profile.preferred_language || language })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -39,7 +40,7 @@ export default function MyAccountPage() {
   }
   const localTime = formatLocalTime(form.timezone, language)
   return <div className="page-stack compact-page">
-    <header className="page-header"><div><p className="eyebrow">Mi cuenta</p><h2>Perfil y hora local</h2><p className="muted">Esta zona controla cómo se muestran las fechas y la hora en TP Ops.</p></div></header>
+    <header className="page-header"><div><p className="eyebrow">Mi cuenta</p><h2>Perfil y hora local</h2><p className="muted">Esta zona controla cómo se muestran las fechas y la hora en TP Ops.</p></div><div className="header-actions"><button type="button" className="secondary-button" onClick={startGuidedTour}>{t('Ver recorrido')}</button></div></header>
     {error && <p className="form-error">{error}</p>}{message && <p className="form-success">{message}</p>}
     <form className="content-card profile-form" onSubmit={submit}>
       <div className="profile-identity"><TeamAvatar avatarId={form.avatarId} label={profile.full_name || 'Avatar'} /><div><strong>{profile.full_name}</strong><span>{user.email}</span></div></div>

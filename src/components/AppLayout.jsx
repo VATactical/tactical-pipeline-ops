@@ -5,6 +5,7 @@ import { defaultCompany, loadCompanySettings, resolveCompanyLogo } from '../serv
 import { LanguageToggle, useLanguage } from '../i18n/LanguageContext'
 import { loadOwnEodState, loadUnreadEodCount } from '../services/eodService'
 import TeamAvatar from './TeamAvatar'
+import GuidedTour from './GuidedTour'
 import { NavIcon, PageTrailProvider, navGroups, sectionFor, usePageTrailState } from './navigation'
 
 const roleLabels = {
@@ -117,7 +118,7 @@ function AppShell() {
             if (!items.length) return null
             return <div className="nav-group" key={group.label}>
               <p className="nav-group-label">{t(group.label)}</p>
-              {items.map((item) => <NavLink key={item.to} to={item.to} end={item.end}>
+              {items.map((item) => <NavLink key={item.to} to={item.to} end={item.end} data-tour={item.to}>
                 <NavIcon name={item.icon} />
                 <span className="nav-label">{t(item.label)}</span>
                 {item.badge === 'eod' && eodUnreadCount > 0 && <span className="nav-badge" aria-label={`${eodUnreadCount} ${t('sin revisar')}`}>{eodUnreadCount}</span>}
@@ -129,7 +130,7 @@ function AppShell() {
         <div className={`user-card${mobileMenuOpen ? ' mobile-open' : ''}`}>
           <div className="user-card-identity"><TeamAvatar avatarId={profile?.avatar_url} size="small" label={profile?.full_name || 'Avatar'} /><div><strong>{profile?.full_name || user?.email}</strong><span>{t(roleLabels[profile?.role] || 'Sin rol asignado')}</span></div></div>
           <LanguageToggle compact />
-          <NavLink className="account-link" to="/mi-cuenta">Mi cuenta</NavLink>
+          <NavLink className="account-link" to="/mi-cuenta" data-tour="/mi-cuenta">Mi cuenta</NavLink>
           <button className="text-button" type="button" disabled={signingOut} onClick={handleSignOut}>{signingOut ? 'Verificando EOD…' : 'Cerrar sesión'}</button>
         </div>
       </aside>
@@ -146,7 +147,7 @@ function AppShell() {
           </span>)}
         </nav>}
         <Outlet />
-      </div><footer className="app-footer"><img src={logoUrl} alt="" /><div><strong>{company.system_name}</strong><span>© {new Date().getFullYear()} {company.company_name}{company.company_email ? ` · ${company.company_email}` : ''}</span></div></footer></main>
+      </div><GuidedTour /><footer className="app-footer"><img src={logoUrl} alt="" /><div><strong>{company.system_name}</strong><span>© {new Date().getFullYear()} {company.company_name}{company.company_email ? ` · ${company.company_email}` : ''}</span></div></footer></main>
     </div>
   )
 }
