@@ -16,6 +16,7 @@ const paths = {
   notes: <><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" /><path d="M15 21v-6h6" /><path d="M7 8h10M7 12h6" /></>,
   audit: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   board: <><rect x="3" y="4" width="5" height="16" rx="1.5" /><rect x="10" y="4" width="5" height="11" rx="1.5" /><rect x="17" y="4" width="4" height="7" rx="1.5" /></>,
+  hook: <><path d="M3 20h18" /><path d="M6 16v-4M11 16V8M16 16v-6" /><path d="m5 9 5-4 4 3 5-4" /></>,
   checklist: <><path d="M10 6h10M10 12h10M10 18h10" /><path d="m3.5 6 1.5 1.5L7.5 5" /><path d="m3.5 12 1.5 1.5 2.5-2.5" /><path d="m3.5 18 1.5 1.5 2.5-2.5" /></>,
 }
 
@@ -31,6 +32,7 @@ export const navGroups = [
     { to: '/ciclo', label: 'Ciclo de vida', icon: 'board' },
     { to: '/tickets', label: 'Tickets', icon: 'tickets' },
     { to: '/media-buyer', label: 'Media Buyer', icon: 'ads', show: (profile) => profile?.role === 'superadmin' || Boolean(profile?.permissions?.media_buyer_view) },
+    { to: '/hook-rate', label: 'Hook rate', icon: 'hook', show: (profile) => profile?.role === 'superadmin' || Boolean(profile?.permissions?.media_buyer_view) },
   ] },
   { label: 'Equipo', items: [
     { to: '/eod-reports', label: 'EOD Reports', icon: 'eod', badge: 'eod' },

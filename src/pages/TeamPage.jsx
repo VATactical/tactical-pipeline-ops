@@ -18,6 +18,7 @@ const permissionLabels = {
   users_manage: 'Administrar usuarios',
   sensitive_credentials_view: 'Ver credenciales sensibles',
   media_buyer_view: 'Ver la vista Media Buyer',
+  integrations_manage: 'Administrar integraciones (tokens e IDs)',
 }
 const initialForm = {
   email: '', password: '', fullName: '', timezone: 'America/Managua',

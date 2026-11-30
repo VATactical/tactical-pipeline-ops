@@ -97,7 +97,7 @@ async function scan(admin: ReturnType<typeof adminClient>, token: string) {
 // For every client with a Meta ad account ID: account status, ads by effective status, and daily
 // spend + Meta-reported leads for the last 8 days. Uses the portfolio META_ACCESS_TOKEN (system
 // user with ads_read). Stored in client_meta_status / client_meta_daily; compared with TOPS by
-// private.check_meta_mismatches.
+// private.check_meta_mismatches. Per-ad metrics for the hook rate tracker go to client_meta_ad_daily.
 const META_GRAPH = "https://graph.facebook.com/v23.0";
 const ACCOUNT_STATUS: Record<number, string> = {
   1: "active", 2: "disabled", 3: "unsettled (payment due)", 7: "pending risk review", 8: "pending settlement",
@@ -114,6 +114,48 @@ async function meta(token: string, path: string, params: Record<string, string> 
   return body;
 }
 
+const actionValue = (actions: unknown, types: Set<string>) => ((actions as Row[]) || [])
+  .filter((action) => types.has(String(action.action_type)))
+  .reduce((max, action) => Math.max(max, Number(action.value) || 0), 0);
+const VIDEO_VIEW = new Set(["video_view"]);
+
+// Hook rate tracker: the same 8 days, but per ad and day (impressions, 3-second views, ThruPlays,
+// link clicks, spend, leads) into client_meta_ad_daily. Read by the client_ad_hook_rate_7d view.
+async function syncAdMetrics(admin: ReturnType<typeof adminClient>, token: string, clientId: string, digits: string,
+  since: string, until: string, statusById: Map<string, string>, now: string) {
+  const rows: Row[] = [];
+  let page: Row = await meta(token, `act_${digits}/insights`, {
+    level: "ad", time_increment: "1", time_range: JSON.stringify({ since, until }), limit: "500",
+    fields: "ad_id,ad_name,adset_name,campaign_name,impressions,spend,inline_link_clicks,actions,video_thruplay_watched_actions",
+  });
+  for (let guard = 0; guard < 20; guard += 1) {
+    for (const row of (page.data as Row[]) || []) {
+      const impressions = Number(row.impressions) || 0;
+      if (!row.ad_id || impressions <= 0) continue;
+      rows.push({
+        client_id: clientId, ad_id: String(row.ad_id), day: String(row.date_start),
+        ad_name: String(row.ad_name || "").slice(0, 300), adset_name: String(row.adset_name || "").slice(0, 300),
+        campaign_name: String(row.campaign_name || "").slice(0, 300),
+        effective_status: statusById.get(String(row.ad_id)) || "",
+        impressions, video_3s_views: actionValue(row.actions, VIDEO_VIEW),
+        thruplays: actionValue(row.video_thruplay_watched_actions, VIDEO_VIEW),
+        link_clicks: Number(row.inline_link_clicks) || 0, spend: Number(row.spend) || 0,
+        meta_leads: actionValue(row.actions, LEAD_ACTIONS), synced_at: now,
+      });
+    }
+    const next = String((page.paging as { next?: string } | undefined)?.next || "");
+    if (!next.startsWith(`${META_GRAPH}/`)) break;
+    const response = await fetch(next, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+    page = await response.json().catch(() => ({})) as Row;
+    if (!response.ok || page.error) throw new Error(`Meta ${response.status}: ${(page.error as { message?: string } | undefined)?.message || response.statusText}`);
+  }
+  for (let start = 0; start < rows.length; start += 500) {
+    const { error } = await admin.from("client_meta_ad_daily").upsert(rows.slice(start, start + 500), { onConflict: "ad_id,day" });
+    if (error) throw error;
+  }
+  return rows.length;
+}
+
 async function metaCheck(admin: ReturnType<typeof adminClient>) {
   const token = Deno.env.get("META_ACCESS_TOKEN") || "";
   if (!token) return { error: "META_ACCESS_TOKEN is not configured" };
@@ -122,8 +164,9 @@ async function metaCheck(admin: ReturnType<typeof adminClient>) {
   const today = new Date();
   const since = new Date(today.getTime() - 8 * 86400000).toISOString().slice(0, 10);
   const until = today.toISOString().slice(0, 10);
-  let checked = 0;
+  let checked = 0, adRows = 0;
   const errors: string[] = [];
+  const adErrors: string[] = [];
   for (const client of clients || []) {
     const digits = String(client.meta_ad_account_id || "").replace(/\D/g, "");
     if (!digits) continue;
@@ -132,7 +175,7 @@ async function metaCheck(admin: ReturnType<typeof adminClient>) {
     try {
       const account = await meta(token, `act_${digits}`, { fields: "name,account_status,disable_reason,currency,timezone_name" });
       const ads = await meta(token, `act_${digits}/ads`, {
-        fields: "effective_status", limit: "500",
+        fields: "id,effective_status", limit: "500",
         effective_status: JSON.stringify(["ACTIVE", "DISAPPROVED", "WITH_ISSUES", "PENDING_REVIEW", "ADSET_PAUSED", "CAMPAIGN_PAUSED", "PAUSED"]),
       });
       const counts: Record<string, number> = {};
@@ -160,13 +203,20 @@ async function metaCheck(admin: ReturnType<typeof adminClient>) {
         pending_review_ads: counts.PENDING_REVIEW || 0, error: "", checked_at: now,
       });
       if (statusError) throw statusError;
+      // Per-ad metrics are extra: a failure here is reported but never breaks the account check above.
+      try {
+        const statusById = new Map(((ads.data as Row[]) || []).map((ad) => [String(ad.id), String(ad.effective_status)]));
+        adRows += await syncAdMetrics(admin, token, client.id, digits, since, until, statusById, now);
+      } catch (adFailure) {
+        adErrors.push(`${client.code}: ${String((adFailure as Error).message || adFailure).slice(0, 300)}`);
+      }
     } catch (failure) {
       const message = String((failure as Error).message || failure).slice(0, 300);
       errors.push(`${client.code}: ${message}`);
       await admin.from("client_meta_status").upsert({ client_id: client.id, ad_account_id: digits, error: message, checked_at: now });
     }
   }
-  return { checked, errors };
+  return { checked, errors, ad_rows: adRows, ad_errors: adErrors };
 }
 
 Deno.serve(async (request: Request) => {
