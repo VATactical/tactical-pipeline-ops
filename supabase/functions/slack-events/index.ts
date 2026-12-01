@@ -94,9 +94,27 @@ function dossier(client: Client) {
     `• Offer: ${client.offer || "—"}`,
     client.ad_strategy ? `• Strategy: ${String(client.ad_strategy).replace(/\n/g, " ")}` : "",
     client.kpi ? `• KPI: ${client.kpi}` : "",
+    missingLine(client),
     `<${APP_URL}/clientes/${client.id}|Open in TP OPS>`,
   ].filter(Boolean).join("\n");
 }
+
+// What a media buyer still needs before building the campaign.
+function missingLine(client: Client) {
+  const missing: string[] = [];
+  const address = String(client.ads_targeting_address || "");
+  if (!address) missing.push("targeting address");
+  else if (!/\b[A-Z]{2}\s+\d{5}\b/i.test(address)) missing.push("full targeting address (city, state, ZIP)");
+  if (!client.targeting_radius_miles) missing.push("radius");
+  if (!(Number(client.daily_budget) > 0)) missing.push("daily budget");
+  if (!client.conversion_location) missing.push("Instant Form or landing page");
+  if (!String(client.meta_ad_account_id || "").trim()) missing.push("Meta ad account ID");
+  return missing.length ? `:warning: Missing in the dossier: ${missing.join(", ")}.` : ":white_check_mark: Dossier has everything needed to build the campaign.";
+}
+
+// Questions answered from the dossier, in English or Spanish.
+const ASK_DOSSIER = /\b(data|datos|info|information|informaci[oó]n|details|detalles|targeting|segmentaci[oó]n|budget|presupuesto|address|direcci[oó]n|radius|radio|location|ubicaci[oó]n|zip|kpi|cpl|strategy|estrategia|offer|oferta|services|servicios)\b/i;
+const ASK_STATUS = /\b(status|estado|how\s*(?:is|'s)|c[oó]mo\s+va|update\s+on|leads?|tickets?|meta)\b/i;
 
 
 // ---------- Free text: dossier values written the way the team writes them (no AI) ----------
@@ -156,6 +174,7 @@ const HELP = [
   "• `@TP OPS budget 30` – daily budget",
   "• `@TP OPS radius 20` – targeting radius in miles",
   "• `@TP OPS address 41 Mulberry St, Asheville, NC 28801` – targeting address",
+  "• Ask in your words: `@TP OPS give me the data for this campaign`, `@TP OPS what's the budget?`, `@TP OPS dame los datos` – I answer from the dossier",
   "• `@TP OPS update the dossier` under (or in) a message with budget, KPI, CPL, strategy, radius or address – I fill it in",
   "Anything else is saved in the client's log for the team.",
 ].join("\n");
@@ -190,10 +209,11 @@ async function handleMention(admin: Admin, event: Mention) {
 
   // Free text: dossier values in this message or the one it points at.
   // The message the mention points at is only read when the person asks to update/save something.
-  let found = extractDossier(event.text);
-  if (/\b(update|actualiz\w*|dossier|save|guarda\w*|add|agrega\w*|fill|llena\w*)\b/i.test(text)) {
-    found = { ...extractDossier(await previousText(event.channel, event)), ...found };
-  }
+  // A question ("is the budget $30 a day?", "dame los datos") never changes the dossier; "can you update this?" does.
+  const wantsUpdate = /\b(update|actualiz\w*|save|guarda\w*|add|agrega\w*|fill|llena\w*)\b(?!\s+on\b).*\b(dossier|info|information|this|that|data|datos|esto|esta|eso)\b/i.test(text);
+  const asking = !wantsUpdate && /\?|^(what|which|how|where|is|are|do|does|can|could|cu[aá]l|qu[eé]|c[oó]mo|d[oó]nde|dame|give|show|send|tell)\b/i.test(text);
+  let found: Record<string, unknown> = asking ? {} : extractDossier(event.text);
+  if (wantsUpdate) found = { ...extractDossier(await previousText(event.channel, event)), ...found };
   if (Object.keys(found).length) {
     if (!canEdit) return post(event.channel, thread, ":lock: Only TP OPS users who can edit clients can change the dossier from Slack.");
     const before = Object.fromEntries(Object.keys(found).map((key) => [key, client[key]]));
@@ -204,6 +224,10 @@ async function handleMention(admin: Admin, event: Mention) {
       body: `Dossier updated from Slack by ${author?.full_name || "Slack"}:\n${lines.join("\n")}\nBefore: ${Object.entries(before).map(([key, value]) => `${LABELS[key] || key} = ${shown(key, value)}`).join(" · ")}` });
     return post(event.channel, thread, `:white_check_mark: Dossier updated for *${client.code} ${client.business_name}*:\n${lines.join("\n")}\nAnything wrong? Fix it in TP OPS (previous values are in the client log). <${APP_URL}/clientes/${client.id}|Open in TP OPS>`);
   }
+
+  // Questions: "give me the data for this campaign", "what's the budget?", "dame los datos", "cómo va C28?".
+  if (ASK_DOSSIER.test(text)) return post(event.channel, thread, dossier(client));
+  if (ASK_STATUS.test(text) || /\?\s*$/.test(text)) return post(event.channel, thread, await summary(admin, client));
 
   // Nothing recognised: keep it in the client's log so the team sees it in TP OPS.
   const link = `${Deno.env.get("SLACK_WORKSPACE_URL") || "https://tacticalpipel-cck5989.slack.com"}/archives/${event.channel}/p${event.ts.replace(".", "")}`;
