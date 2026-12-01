@@ -14,7 +14,9 @@ import { createClient } from "npm:@supabase/supabase-js@2.116.0";
 //     (channel_id "ghl", message_ts = GHL contact id).
 // Both go to the lead's thread and also to the channel (reply_broadcast), mentioning the CSM team
 // (onboarding/CSM department in TP OPS) so someone is notified: there is no single owner per client.
-// Language: Spanish when the dossier's onboarding call language is Spanish, English otherwise.
+//  4. Appointment booked (LeadConnector notice): replies with a ready-to-send message for the client with the
+//     appointment details and "confirm the visit the day before" (once per notice, only fresh notices).
+// Language: Spanish unless the dossier's onboarding call language says English (most clients speak Spanish).
 // Test leads from team members are skipped. Runs every 5 minutes (x-tp-ops-key, 'slack_ticket_sync').
 
 const corsHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-tp-ops-key" };
@@ -79,6 +81,28 @@ export function parseLead(raw: string): Lead {
   };
 }
 
+// Appointment notices use emoji rows (":bust_in_silhouette: Joe", ":spiral_calendar_pad: Dec 3 at 10:00 AM") or "Key: value" lines.
+type Appointment = { name: string; phone: string; address: string; when: string };
+export function parseAppointment(raw: string): Appointment {
+  const result: Appointment = { name: "", phone: "", address: "", when: "" };
+  const fields: [RegExp, keyof Appointment][] = [
+    [/^:(bust_in_silhouette|adult|person[a-z_]*):/, "name"], [/^:(telephone_receiver|telephone|phone|iphone):/, "phone"],
+    [/^:(house|house_with_garden|round_pushpin):/, "address"], [/^:(spiral_calendar_pad|spiral_calendar|clock\d*|alarm_clock):/, "when"],
+  ];
+  for (const rawLine of (raw || "").split(/\n+/).slice(1)) { // the first line is the title
+    const line = rawLine.replace(/^\s*(&gt;|>)\s*/, "").trim();
+    const field = fields.find(([pattern]) => pattern.test(line))?.[1];
+    if (!field) continue;
+    const value = decode(line).replace(/^[^:]{1,20}:\s*/, (key) => /\d/.test(key) ? key : "").trim();
+    if (value.replace(/\bat\b/gi, "").trim() && !result[field]) result[field] = value;
+  }
+  const keyed = parseLead(raw);
+  result.name ||= keyed.name;
+  result.phone ||= keyed.phone;
+  if (!result.when) result.when = decode(raw).split(/\n+/).map((line) => line.replace(/^\s*>\s*/, "").trim()).find((line) => /^(date|fecha|when|time|hora|appointment time)\s*:/i.test(line))?.replace(/^[^:]+:\s*/, "") || "";
+  return result;
+}
+
 const firstName = (full: unknown) => String(full || "").replace(/\s+/g, " ").trim().split(" ")[0] || "";
 const digits = (text: string) => text.replace(/\D/g, "").slice(-10);
 const estClock = (ts: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }).format(new Date(Number(ts) * 1000));
@@ -105,22 +129,35 @@ function followUpDraft(owner: string, business: string, lead: Lead, at: string, 
     : `Hi ${owner}, were you able to reach ${who}${what}? The lead came in at ${at}${lead.phone ? ` (${lead.phone})` : ""}.\nIf they didn't answer, send them this text:\n“Hi ${firstName(lead.name) || "there"}, this is ${owner} from ${business}. We got your request${what}. When is a good time to talk?”\nAnd try calling again this afternoon. Let us know how it goes 🙏`;
 }
 
+function appointmentDraft(owner: string, appointment: Appointment, spanish: boolean) {
+  const rows = (spanish
+    ? [["Cliente", appointment.name], ["Teléfono", appointment.phone], ["Fecha y hora", appointment.when], ["Dirección", appointment.address]]
+    : [["Customer", appointment.name], ["Phone", appointment.phone], ["Date & time", appointment.when], ["Address", appointment.address]])
+    .filter(([, value]) => value).map(([label, value]) => `• ${label}: ${value}`).join("\n");
+  if (spanish) {
+    return `¡Hola ${owner}! 📅 Tienes una nueva cita agendada${rows ? `:\n${rows}` : ". Revisa los detalles en tu calendario de LeadConnector."}\n\nConfírmale la visita al cliente un día antes (llamada o texto) y llega puntual: las citas confirmadas se cierran mucho más. Si necesitas cambiar la hora, avísanos y la reagendamos. ¡Mucho éxito! 💪`;
+  }
+  return `Hi ${owner}! 📅 You have a new appointment booked${rows ? `:\n${rows}` : ". Check the details in your LeadConnector calendar."}\n\nPlease confirm the visit with the homeowner the day before (call or text) and be on time — confirmed appointments close much better. If you need a different time, let us know and we'll reschedule. Good luck! 💪`;
+}
+
 const draftBlock = (title: string, body: string) => `${title}\n\`\`\`${body}\`\`\``;
 
 async function run(admin: Admin, backfillDays = 0) {
   const lookbackHours = backfillDays > 0 ? Math.min(backfillDays, 90) * 24 : 36;
   const since = new Date(Date.now() - lookbackHours * 3600000).toISOString();
-  const [{ data: clients }, { data: profiles }, { data: states }, { data: ghl }] = await Promise.all([
+  const [{ data: clients }, { data: profiles }, { data: states }, { data: ghl }, { data: answered }] = await Promise.all([
     admin.from("clients").select("id, code, business_name, owner_name, onboarding_call_language, slack_channel_link").eq("archived", false),
     admin.from("profiles").select("full_name").eq("active", true),
     admin.from("lead_coach").select("channel_id, message_ts, followed_up_at, contacted_at, appointment_at, skipped, lead_name, lead_phone, service, budget, timeline, client_id").gte("posted_at", since),
     admin.from("client_lead_followups").select("client_id").gte("checked_at", new Date(Date.now() - 86400000).toISOString()),
+    admin.from("lead_coach_appointments").select("channel_id, message_ts").gte("posted_at", since),
   ]);
+  const answeredAppointments = new Set((answered || []).map((row) => `${row.channel_id}|${row.message_ts}`));
   const team = new Set((profiles || []).map((profile) => String(profile.full_name || "").toLowerCase().split(/\s+/)[0]).filter((name) => name.length > 2));
   const known = new Map((states || []).map((row) => [`${row.channel_id}|${row.message_ts}`, row]));
   // Clients whose GHL calls TP OPS already reads get the "lead not called" alert from that; no second follow-up here.
   const ghlTracked = new Set((ghl || []).map((row) => row.client_id));
-  const result = { recorded: 0, drafts: 0, followUps: 0, booked: 0, contacted: 0, skipped: 0, errors: [] as string[] };
+  const result = { recorded: 0, drafts: 0, appointmentDrafts: 0, followUps: 0, booked: 0, contacted: 0, skipped: 0, errors: [] as string[] };
   const oldest = String(Math.floor(Date.now() / 1000) - lookbackHours * 3600);
   const hour = estHour();
   const me = await slack("auth.test", {});
@@ -141,8 +178,23 @@ async function run(admin: Admin, backfillDays = 0) {
       if (!history.has_more || !cursor) break;
     }
     messages.sort((a, b) => Number(a.ts) - Number(b.ts));
-    const spanish = /spanish|espa/i.test(String(client.onboarding_call_language || ""));
+    const spanish = !/english|ingl[eé]s/i.test(String(client.onboarding_call_language || ""));
     const owner = firstName(client.owner_name) || (spanish ? "" : "there");
+
+    // Appointment booked: one suggested message for the client per fresh notice.
+    for (const notice of backfillDays ? [] : messages.filter(isAppointment)) {
+      if (answeredAppointments.has(`${channel}|${notice.ts}`)) continue;
+      if ((Date.now() / 1000 - Number(notice.ts)) / 60 > 120) continue;
+      const appointment = parseAppointment(notice.text || "");
+      const { error } = await admin.from("lead_coach_appointments").insert({
+        channel_id: channel, message_ts: notice.ts, client_id: client.id, posted_at: new Date(Number(notice.ts) * 1000).toISOString(),
+        lead_name: appointment.name, lead_phone: appointment.phone, appointment_when: appointment.when, drafted_at: new Date().toISOString(),
+      });
+      if (error) { result.errors.push(`${client.code}: ${error.message}`); continue; }
+      const title = spanish ? ":calendar: *Cita agendada* · mensaje sugerido para el cliente (cópialo y envíalo por WhatsApp o texto):" : ":calendar: *Appointment booked* · suggested message for the client (copy and send by WhatsApp or text):";
+      await slack("chat.postMessage", { channel, thread_ts: notice.ts, reply_broadcast: "true", text: draftBlock(`${mention} ${title}`.trim(), appointmentDraft(owner, appointment, spanish)), unfurl_links: "false" });
+      result.appointmentDrafts += 1;
+    }
 
     const leadNotices = messages.filter(isLeadNotice);
     if (backfillDays) {
