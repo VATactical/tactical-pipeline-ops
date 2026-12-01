@@ -98,6 +98,57 @@ function dossier(client: Client) {
   ].filter(Boolean).join("\n");
 }
 
+
+// ---------- Free text: dossier values written the way the team writes them (no AI) ----------
+// "Daily Budget - we are starting with $30 a day", "Target monthly KPI - 25 leads, 12-15 appointments",
+// "NO CPL higher than $20-25", "Advertising strategy - instant form for …", "20 mile radius", a US address.
+const ADDRESS = /\b\d{1,6}\s+(?:[A-Za-z0-9.'-]+\s){0,5}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Way|Ct|Court|Pl|Place|Hwy|Highway|Pkwy|Parkway|Ter|Terrace|Cir|Circle|Trl|Trail)\.?(?:,?\s*(?:Suite|Ste|Unit|Apt|#)\s*[\w-]+)?,?\s+[A-Za-z .'-]{2,40},\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b/i;
+
+export function extractDossier(raw: string) {
+  const text = clean(raw);
+  const lines = raw.split(/\n+/).map((line) => clean(line)).filter(Boolean);
+  const found: Record<string, unknown> = {};
+  const budget = text.match(/\$\s?(\d{1,5}(?:\.\d{1,2})?)\s*(?:usd\s*)?(?:\/\s*day|a\s*day|per\s*day|daily|al\s*d[ií]a|diarios?)/i)
+    || text.match(/daily\s*(?:ad\s*)?(?:budget|spend|ad\s*spend)\D{0,30}\$?\s?(\d{1,5}(?:\.\d{1,2})?)/i)
+    || text.match(/presupuesto\s*diario\D{0,30}\$?\s?(\d{1,5}(?:\.\d{1,2})?)/i);
+  if (budget && Number(budget[1]) >= 5 && Number(budget[1]) <= 5000) found.daily_budget = Number(budget[1]);
+  const radius = text.match(/\b(\d{1,3})\s*-?\s*(?:mi|miles?|millas?)\b/i);
+  if (radius && /radi|mile|milla/i.test(text) && Number(radius[1]) >= 1 && Number(radius[1]) <= 500) found.targeting_radius_miles = Number(radius[1]);
+  const address = text.match(ADDRESS);
+  if (address) found.ads_targeting_address = address[0].replace(/\s+/g, " ");
+  if (/instant\s*form|formulario instant/i.test(text)) found.conversion_location = "Instant Form";
+  else if (/landing\s*page/i.test(text)) found.conversion_location = "Landing page";
+  const kpi = lines.filter((line) => /\bkpi\b|leads?\s*(?:per|a|\/)\s*month|monthly|appointments?|citas|\bcpl\b/i.test(line) && !/\$\s?\d+\s*(?:a|per|\/)\s*day/i.test(line));
+  if (kpi.length) found.kpi = kpi.map((line) => line.replace(/^[-•*\s]+/, "")).join(" · ").slice(0, 500);
+  const strategy = lines.filter((line) => /strateg|estrategia/i.test(line));
+  if (strategy.length) found.ad_strategy = strategy.map((line) => line.replace(/^(?:advertising\s+)?strateg\w*\s*[-:–]?\s*/i, "").replace(/^estrategia\s*[-:–]?\s*/i, "")).join(" · ").slice(0, 1000);
+  const offer = lines.find((line) => /^\W*(?:offer|oferta)\b/i.test(line));
+  if (offer) found.offer = offer.replace(/^\W*(?:offer|oferta)\s*[-:–]?\s*/i, "").slice(0, 300);
+  return found;
+}
+
+const LABELS: Record<string, string> = {
+  daily_budget: "Daily budget", targeting_radius_miles: "Radius", ads_targeting_address: "Address",
+  conversion_location: "Conversion", kpi: "KPI", ad_strategy: "Strategy", offer: "Offer",
+};
+const shown = (key: string, value: unknown) => key === "daily_budget" ? `$${value}/day` : key === "targeting_radius_miles" ? `${value} mi` : String(value || "—");
+
+// The message the person points at ("update this info"): the thread's parent, or their previous message.
+async function previousText(channel: string, event: Mention) {
+  const token = Deno.env.get("SLACK_BOT_TOKEN") || "";
+  const call = (method: string, params: Record<string, string>) => fetch(`https://slack.com/api/${method}`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(params),
+  }).then((response) => response.json()).catch(() => ({}));
+  if (event.thread_ts && event.thread_ts !== event.ts) {
+    const replies = await call("conversations.replies", { channel, ts: event.thread_ts, latest: event.ts, inclusive: "false", limit: "20" });
+    return ((replies.messages || []) as { text?: string; user?: string }[]).map((message) => message.text || "").join("\n");
+  }
+  const history = await call("conversations.history", { channel, latest: event.ts, inclusive: "false", limit: "5" });
+  const messages = ((history.messages || []) as { text?: string; user?: string; ts: string }[]);
+  const mine = messages.filter((message) => message.user === event.user).slice(0, 2);
+  return (mine.length ? mine : messages.slice(0, 1)).map((message) => message.text || "").reverse().join("\n");
+}
+
 const HELP = [
   "*TP OPS commands* (in a client channel the client is that channel; elsewhere add the code, e.g. C28):",
   "• `@TP OPS status` – status, Meta, leads, targeting and open tickets",
@@ -105,6 +156,7 @@ const HELP = [
   "• `@TP OPS budget 30` – daily budget",
   "• `@TP OPS radius 20` – targeting radius in miles",
   "• `@TP OPS address 41 Mulberry St, Asheville, NC 28801` – targeting address",
+  "• `@TP OPS update the dossier` under (or in) a message with budget, KPI, CPL, strategy, radius or address – I fill it in",
   "Anything else is saved in the client's log for the team.",
 ].join("\n");
 
@@ -136,7 +188,24 @@ async function handleMention(admin: Admin, event: Mention) {
     return post(event.channel, thread, `:white_check_mark: Updated.\n${dossier((fresh || client) as Client)}`);
   }
 
-  // Free text: keep it in the client's log so the team sees it in TP OPS.
+  // Free text: dossier values in this message or the one it points at.
+  // The message the mention points at is only read when the person asks to update/save something.
+  let found = extractDossier(event.text);
+  if (/\b(update|actualiz\w*|dossier|save|guarda\w*|add|agrega\w*|fill|llena\w*)\b/i.test(text)) {
+    found = { ...extractDossier(await previousText(event.channel, event)), ...found };
+  }
+  if (Object.keys(found).length) {
+    if (!canEdit) return post(event.channel, thread, ":lock: Only TP OPS users who can edit clients can change the dossier from Slack.");
+    const before = Object.fromEntries(Object.keys(found).map((key) => [key, client[key]]));
+    const { error } = await admin.from("clients").update({ ...found, updated_at: new Date().toISOString() }).eq("id", client.id);
+    if (error) return post(event.channel, thread, `:x: Couldn't update the dossier: ${error.message}`);
+    const lines = Object.entries(found).map(([key, value]) => `• ${LABELS[key] || key}: ${shown(key, value)}`);
+    await admin.from("client_comments").insert({ client_id: client.id, author_id: author?.id || null, kind: "update",
+      body: `Dossier updated from Slack by ${author?.full_name || "Slack"}:\n${lines.join("\n")}\nBefore: ${Object.entries(before).map(([key, value]) => `${LABELS[key] || key} = ${shown(key, value)}`).join(" · ")}` });
+    return post(event.channel, thread, `:white_check_mark: Dossier updated for *${client.code} ${client.business_name}*:\n${lines.join("\n")}\nAnything wrong? Fix it in TP OPS (previous values are in the client log). <${APP_URL}/clientes/${client.id}|Open in TP OPS>`);
+  }
+
+  // Nothing recognised: keep it in the client's log so the team sees it in TP OPS.
   const link = `${Deno.env.get("SLACK_WORKSPACE_URL") || "https://tacticalpipel-cck5989.slack.com"}/archives/${event.channel}/p${event.ts.replace(".", "")}`;
   await admin.from("client_comments").insert({ client_id: client.id, author_id: author?.id || null, kind: "update", body: `Request in Slack from ${author?.full_name || "Slack"}: ${text}\n${link}` });
   return post(event.channel, thread, `:memo: Saved in ${client.code}'s log in TP OPS so the team can act on it.\nTip: I can do these myself — \`budget 30\`, \`radius 20\`, \`address …\`, \`status\`, \`dossier\`.`);
