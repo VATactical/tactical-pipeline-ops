@@ -14,6 +14,9 @@ const accessFields = [
   ['payment_method_confirmed', 'Método de pago GHL'],
 ]
 
+// Accesses that apply to a client: GBP only when the client has the Google Business service.
+const accessFieldsFor = (client) => accessFields.filter(([key]) => key !== 'gbp_access_confirmed' || client.gbp_enabled !== false)
+
 const pendingPattern = /pendiente|pending|confirmar|confirm|verificar|verify|bloquead|rechazad|por definir/i
 const isPending = (value) => !value || pendingPattern.test(String(value).trim())
 
@@ -70,6 +73,7 @@ function dossierIssues(client, t) {
 }
 
 function AccessMark({ value, t }) {
+  if (value === 'na') return <span className="dashboard-access-mark unknown" aria-label={t('No aplica')} title={t('No aplica')}>N/A</span>
   const state = value === true ? 'confirmed' : value === false ? 'pending' : 'unknown'
   const label = value === true ? t('Confirmado') : value === false ? t('Pendiente') : t('Sin dato')
   const mark = value === true ? '✓' : value === false ? '×' : '—'
@@ -90,13 +94,14 @@ function AccessMatrix({ clients, t }) {
           <th>{t('Progreso')}</th>
         </tr></thead>
         <tbody>{clients.map((client) => {
-          const confirmed = accessFields.filter(([key]) => client[key] === true).length
-          const percent = Math.round(confirmed / accessFields.length * 100)
+          const applicable = accessFieldsFor(client)
+          const confirmed = applicable.filter(([key]) => client[key] === true).length
+          const percent = Math.round(confirmed / applicable.length * 100)
           return <tr key={client.id}>
             <td><Link className="dashboard-client-link" to={`/clientes/${client.id}`}><span>{client.code}</span><strong>{client.business_name}</strong></Link></td>
             <td><span className={`dashboard-status ${client.status === 'ADS LIVE' ? 'live' : ''}`}>{t(client.status)}</span></td>
-            {accessFields.map(([key, label]) => <td className="dashboard-access-cell" key={key}><AccessMark value={client[key]} t={t} /></td>)}
-            <td><div className="dashboard-mini-progress" role="progressbar" aria-label={t('Progreso de accesos')} aria-valuenow={confirmed} aria-valuemin={0} aria-valuemax={accessFields.length}><span style={{ width: `${percent}%` }} /></div><small>{confirmed}/{accessFields.length}</small></td>
+            {accessFields.map(([key, label]) => <td className="dashboard-access-cell" key={key}><AccessMark value={key === 'gbp_access_confirmed' && client.gbp_enabled === false ? 'na' : client[key]} t={t} /></td>)}
+            <td><div className="dashboard-mini-progress" role="progressbar" aria-label={t('Progreso de accesos')} aria-valuenow={confirmed} aria-valuemin={0} aria-valuemax={applicable.length}><span style={{ width: `${percent}%` }} /></div><small>{confirmed}/{applicable.length}</small></td>
           </tr>
         })}</tbody>
       </table>
@@ -205,7 +210,7 @@ export default function DashboardInsights({ clients = [], tasks = [], blockers =
   const clientIds = useMemo(() => clients.map((client) => client.id).join(','), [clients])
   const today = dateInZone(new Date(), timeZone)
   const dateFrom = addDays(today, -6)
-  const accessIncomplete = clients.filter((client) => accessFields.some(([key]) => client[key] !== true)).length
+  const accessIncomplete = clients.filter((client) => accessFieldsFor(client).some(([key]) => client[key] !== true)).length
   const dossierIncomplete = clients.filter((client) => dossierIssues(client, t).length > 0).length
   const adsLive = clients.filter((client) => client.status === 'ADS LIVE')
   const reportCutoff = addDays(today, -2)

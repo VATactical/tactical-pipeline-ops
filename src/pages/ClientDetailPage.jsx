@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import LoadingScreen from '../components/LoadingScreen'
 import AdsReportsPanel from '../components/AdsReportsPanel'
 import GhlMetricsPanel from '../components/GhlMetricsPanel'
-import { ClientPerformancePanel } from '../components/AdPerformance'
+import { ClientPerformancePanel, ManualMetaPanel } from '../components/AdPerformance'
 import { NavIcon, usePageTrail } from '../components/navigation'
 import ClientOpsPanel from '../components/ClientOpsPanel'
 import StepEvidence from '../components/StepEvidence'
@@ -29,7 +29,7 @@ const sections = [
     ['Nombre del contacto', 'owner_name', null, 'form'], ['Teléfono del contacto', 'contact_phone', null, 'form'], ['Correo del contacto', 'contact_email', 'email', 'form'],
     ['Teléfono del negocio', 'phone', null, 'form'], ['Correo del negocio', 'email', 'email', 'form'], ['Dirección del negocio', 'address', null, 'form'],
     ['Zona horaria', 'timezone', null, 'form'], ['Idioma para la llamada de onboarding', 'onboarding_call_language', null, 'form'],
-    ['Horario y disponibilidad', 'appointment_availability', 'long', 'form'], ['EIN / información legal', 'legal_business_info', null, 'call'],
+    ['Horario y disponibilidad', 'appointment_availability', 'long', 'form'], ['EIN / información legal', 'legal_business_info', 'na', 'call'],
   ] },
   { title: 'Oferta y mercado', fields: [
     ['Servicios', 'services', 'long', 'form'], ['Ofertas o descuentos', 'offer', 'long', 'form'], ['Rango de precio / proyecto mínimo', 'minimum_project', 'number', 'form'],
@@ -57,8 +57,10 @@ const sections = [
     ['Página de Facebook', 'facebook_page_url', 'url', 'form'], ['ID de Business Portfolio', 'meta_business_portfolio_id', null, 'setup'],
     ['ID de cuenta publicitaria', 'meta_ad_account_id', null, 'setup'], ['ID de Pixel / Dataset', 'meta_pixel_id', null, 'setup'],
     ['Cuenta de Instagram', 'instagram_url', 'url', 'setup', true], ['Notas de Meta', 'facebook_business_info', 'long', 'setup', true],
+    ['Métricas de Meta manuales (cuenta personal o sin acceso)', 'meta_manual', 'boolean', 'setup', true],
   ] },
-  { title: 'Google Business Profile', steps: ['gbp_access', 'gbp_optimize'], fields: [
+  // toggle: the client may not have this service (Google Business is often not in the first month).
+  { title: 'Google Business Profile', toggle: 'gbp_enabled', steps: ['gbp_access', 'gbp_optimize'], fields: [
     ['Correo de Google Business Profile', 'gbp_email', 'email', 'form'], ['Enlace de Google Business Profile', 'gbp_link', 'url', 'setup'],
     ['Estado de Google Business Profile', 'gbp_status', null, 'setup', true],
   ] },
@@ -88,6 +90,7 @@ const retiredFieldLabels = {
 const fieldLabels = {
   ...retiredFieldLabels,
   ...Object.fromEntries(sections.flatMap((section) => section.fields.map(([label, key]) => [key, label]))),
+  gbp_enabled: 'Servicio de Google Business activo',
   ads_pause_reason: 'Motivo de pausa ADS',
   ads_paused_at: 'Fecha de pausa ADS',
   ads_paused_by: 'Usuario que pausó ADS',
@@ -249,7 +252,7 @@ export default function ClientDetailPage() {
     ? 'CRUISE CONTROL'
     : isStepDone('launch_ads') && ['ONBOARDING', 'A2P SUBMITTED'].includes(client.status) ? 'ADS LIVE' : null
 
-  const missingFields = sections.flatMap((section, index) => section.fields
+  const missingFields = sections.flatMap((section, index) => (section.toggle && client[section.toggle] === false ? [] : section.fields)
     .filter(([, key, type, , optional]) => !optional && isMissing(client[key], type))
     .map(([label, key]) => ({ label, key, index })))
   const setField = (key, value) => setDraft((current) => ({ ...current, [key]: value }))
@@ -299,6 +302,17 @@ export default function ClientDetailPage() {
       setEvidencePromptStep(!step.completed && step.evidence === 'required' && !hasEvidence ? step.id : '')
       await refresh()
     } catch (updateError) { setError(t(updateError.message)) }
+  }
+  // Turns a service on or off for this client (e.g. Google Business Profile); the DB marks its checklist steps "No aplica".
+  const toggleService = async (key) => {
+    setSaving(true); setError(''); setMessage('')
+    try {
+      const enabled = client[key] === false
+      await updateClient(clientId, { [key]: enabled })
+      await refresh()
+      setMessage(t(enabled ? 'Servicio activado: sus pasos del checklist vuelven a estar pendientes.' : 'Servicio desactivado: sus pasos cuentan como “No aplica”.'))
+    } catch (serviceError) { setError(t(serviceError.message)) }
+    finally { setSaving(false) }
   }
   const applySuggestedStatus = async () => {
     if (!suggestedStatus) return
@@ -536,9 +550,10 @@ export default function ClientDetailPage() {
         const lastUpdate = auditLog.find((entry) => entry.changed_fields?.some((field) => sectionKeys.includes(field)))
         return <section className={`content-card dossier-section ${highlightedSection === index ? 'search-highlight' : ''} ${editing ? 'is-editing' : ''}`} id={`dossier-section-${index}`} key={section.title} onKeyDown={editing ? (event) => sectionKeyDown(event, section, index) : undefined}>
           <div className="section-heading dossier-section-heading"><p className="eyebrow">{t(section.title)}</p><div className="section-actions">{editing ? <><small className="dossier-edit-hint">{dirtyKeys.length ? t(`${dirtyKeys.length} cambio(s) sin guardar`) : t('Esc para cancelar · Ctrl+Enter para guardar')}</small><button className="secondary-button" type="button" onClick={confirmDiscard}>{t('Cancelar')}</button><button className="primary-button compact-button" type="button" disabled={saving} onClick={() => saveSection(section, index)}>{saving ? t('Guardando…') : t('Guardar')}</button></> : canEdit && <button className="secondary-button" type="button" disabled={editingSection != null} onClick={() => startEditing(index)}>{t('Editar')}</button>}</div></div>
-          <div className="detail-grid">{section.fields.map(([label, key, type, source]) => <div className={`detail-item ${type === 'long' ? 'long-field' : ''} ${editing && dirtyKeys.includes(key) ? 'changed' : ''}`} id={`dossier-field-${key}`} key={key}><span>{t(label)}<small className={`dossier-field-source source-${source}`}>{t(fieldSources[source])}</small></span>{editing ? (type === 'boolean' ? <select value={draft[key] == null ? '' : String(draft[key])} onChange={(event) => setField(key, event.target.value === '' ? null : event.target.value === 'true')}><option value="">Pendiente</option><option value="true">Sí</option><option value="false">No</option></select> : type === 'status' ? <select value={draft[key]} onChange={(event) => setField(key, event.target.value)}><option>ONBOARDING</option><option>A2P SUBMITTED</option><option>ADS LIVE</option><option>CRUISE CONTROL</option><option disabled>ADS PAUSED</option></select> : String(type || '').startsWith('choice:') ? <select value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)}><option value="">{t('Pendiente')}</option>{type.slice(7).split('|').map((option) => <option key={option} value={option}>{option}</option>)}</select> : type === 'radius' ? <input type="number" min="1" max="500" step="1" value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)} /> : type === 'long' ? <textarea rows="3" value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)} /> : <input type={type === 'url' ? 'text' : type || 'text'} value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)} />) : (type === 'url' && /^https?:\/\//i.test(client[key] || '') ? <a href={client[key]} target="_blank" rel="noreferrer">{t('Abrir enlace')} ↗</a> : <strong>{type === 'boolean' || isMissing(client[key], type) ? t(displayValue(client[key], type)) : displayValue(client[key], type)}</strong>)}</div>)}</div>
+          {section.toggle && <label className="dossier-service-toggle"><input type="checkbox" checked={client[section.toggle] !== false} disabled={!canEdit || saving} onChange={() => toggleService(section.toggle)} /> {t('Servicio activo para este cliente')}</label>}
+          {section.toggle && client[section.toggle] === false ? <p className="muted dossier-service-off">{t('Este cliente no tiene este servicio por ahora. Sus campos no son obligatorios y sus pasos del checklist cuentan como “No aplica”.')}</p> : <div className="detail-grid">{section.fields.map(([label, key, type, source]) => <div className={`detail-item ${type === 'long' ? 'long-field' : ''} ${editing && dirtyKeys.includes(key) ? 'changed' : ''}`} id={`dossier-field-${key}`} key={key}><span>{t(label)}<small className={`dossier-field-source source-${source}`}>{t(fieldSources[source])}</small></span>{editing ? (type === 'boolean' ? <select value={draft[key] == null ? '' : String(draft[key])} onChange={(event) => setField(key, event.target.value === '' ? null : event.target.value === 'true')}><option value="">Pendiente</option><option value="true">Sí</option><option value="false">No</option></select> : type === 'status' ? <select value={draft[key]} onChange={(event) => setField(key, event.target.value)}><option>ONBOARDING</option><option>A2P SUBMITTED</option><option>ADS LIVE</option><option>CRUISE CONTROL</option><option disabled>ADS PAUSED</option></select> : String(type || '').startsWith('choice:') ? <select value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)}><option value="">{t('Pendiente')}</option>{type.slice(7).split('|').map((option) => <option key={option} value={option}>{option}</option>)}</select> : type === 'radius' ? <input type="number" min="1" max="500" step="1" value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)} /> : type === 'long' ? <textarea rows="3" value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)} /> : type === 'na' ? <div className="na-field"><input type="text" value={draft[key] === 'N/A' ? '' : draft[key] ?? ''} disabled={draft[key] === 'N/A'} placeholder={draft[key] === 'N/A' ? 'N/A' : ''} onChange={(event) => setField(key, event.target.value)} /><label><input type="checkbox" checked={draft[key] === 'N/A'} onChange={(event) => setField(key, event.target.checked ? 'N/A' : '')} /> {t('N/A (no tiene)')}</label></div> : <input type={type === 'url' ? 'text' : type || 'text'} value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)} />) : (type === 'url' && /^https?:\/\//i.test(client[key] || '') ? <a href={client[key]} target="_blank" rel="noreferrer">{t('Abrir enlace')} ↗</a> : <strong>{type === 'boolean' || isMissing(client[key], type) ? t(displayValue(client[key], type)) : displayValue(client[key], type)}</strong>)}</div>)}</div>}
           {editing && section.title === 'Segmentación de anuncios' && !String(draft.ads_targeting_address || '').trim() && client.address && <p className="dossier-hint"><button className="text-button" type="button" onClick={() => setField('ads_targeting_address', client.address)}>{t('Usar la dirección del negocio')}</button> <span data-no-translate>({client.address})</span></p>}
-          {section.steps && <div className="dossier-step-chips" aria-label={t('Pasos del checklist')}>{section.steps.map((key) => stepByKey.get(key)).filter(Boolean).map((step) => <button type="button" key={step.id} className={`dossier-step-chip ${step.completed ? 'done' : ''}`} disabled={!canToggleStep(step)} title={step.department_id ? t(step.owner_name) : ''} onClick={() => toggleStep(step)}><span aria-hidden="true">{step.completed ? '✓' : '○'}</span>{stepTitle(step)}</button>)}</div>}
+          {section.steps && !(section.toggle && client[section.toggle] === false) && <div className="dossier-step-chips" aria-label={t('Pasos del checklist')}>{section.steps.map((key) => stepByKey.get(key)).filter(Boolean).map((step) => <button type="button" key={step.id} className={`dossier-step-chip ${step.completed ? 'done' : ''}`} disabled={!canToggleStep(step)} title={step.department_id ? t(step.owner_name) : ''} onClick={() => toggleStep(step)}><span aria-hidden="true">{step.completed ? '✓' : '○'}</span>{stepTitle(step)}</button>)}</div>}
           <small className="section-updated">{lastUpdate ? t(`Actualizado por ${lastUpdate.actor_name} · ${new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York', timeZoneName: 'short' }).format(new Date(lastUpdate.created_at))}`) : 'Sin actualizaciones registradas'}</small>
         </section>
       })}
@@ -556,7 +571,7 @@ export default function ClientDetailPage() {
     <div className="client-tab-section tab-checklist client-workflow-groups">
       <section className="content-card client-checklist"><div className="section-heading"><div><p className="eyebrow">{t('Checklist de lanzamiento')}</p><h3>{workflowDone} {t('de')} {workflowSteps.length} {t('completadas')}</h3><p className="muted">{currentPhase ? `${t('Fase actual')}: ${t(checklistPhases.find(([key]) => key === currentPhase)?.[1] || '')}` : t('Checklist completo')}</p></div><button className="text-button" type="button" onClick={() => setShowAllWorkflowSteps((value) => !value)}>{showAllWorkflowSteps ? t('Ver solo la fase actual') : t('Ver checklist completo')}</button></div>
         {(() => {
-          const missing = workflowSteps.filter((step) => step.completed && step.evidence === 'required' && !stepEvidence.some((item) => item.step_id === step.id))
+          const missing = workflowSteps.filter((step) => step.completed && step.evidence === 'required' && !String(step.notes || '').startsWith('No aplica') && !stepEvidence.some((item) => item.step_id === step.id))
           return missing.length > 0 && <div className="checklist-evidence-hint">📷 {missing.length === 1 ? t('1 paso marcado espera su captura:') : t(`${missing.length} pasos marcados esperan su captura:`)} <span data-no-translate>{missing.map((step) => String(step.sort_order).padStart(2, '0')).join(', ')}</span></div>
         })()}
         {suggestedStatus && canEdit && <div className="checklist-status-hint"><span>{t(`El checklist indica que el cliente ya está en ${suggestedStatus}.`)}</span><button className="primary-button compact-button" type="button" disabled={saving} onClick={applySuggestedStatus}>{t(`Cambiar estado a ${suggestedStatus}`)}</button></div>}
@@ -568,7 +583,7 @@ export default function ClientDetailPage() {
             <div className="workflow-list">{phaseSteps.map((step) => {
               const evidence = stepEvidence.filter((item) => item.step_id === step.id)
               return <div className={`workflow-step-block ${step.completed ? 'completed' : ''}`} key={step.id}>
-                <label className={`workflow-step ${step.completed ? 'completed' : ''}`}><input type="checkbox" checked={step.completed} disabled={!canToggleStep(step)} onChange={() => toggleStep(step)} /><span className="workflow-order">{String(step.sort_order).padStart(2, '0')}</span><div><strong>{stepTitle(step)}{step.evidence === 'required' && !evidence.length && <span className={`step-evidence-needed ${step.completed ? 'late' : ''}`} title={t('Este paso se confirma con una captura')}>📷 {t('Captura')}</span>}</strong><small>{t(step.owner_name)}</small>{step.notes && <small className="workflow-step-note" data-no-translate>{step.notes}</small>}</div></label>
+                <label className={`workflow-step ${step.completed ? 'completed' : ''}`}><input type="checkbox" checked={step.completed} disabled={!canToggleStep(step)} onChange={() => toggleStep(step)} /><span className="workflow-order">{String(step.sort_order).padStart(2, '0')}</span><div><strong>{stepTitle(step)}{step.evidence === 'required' && !evidence.length && !String(step.notes || '').startsWith('No aplica') && <span className={`step-evidence-needed ${step.completed ? 'late' : ''}`} title={t('Este paso se confirma con una captura')}>📷 {t('Captura')}</span>}</strong><small>{t(step.owner_name)}</small>{step.notes && <small className="workflow-step-note" data-no-translate>{step.notes}</small>}</div></label>
                 <StepEvidence clientId={client.id} step={step} items={evidence} canUpload={canToggleStep(step)} canDelete={(item) => item.uploaded_by === profile?.id || canManageArchive} onChange={refreshEvidence} autoOpen={evidencePromptStep === step.id} />
               </div>
             })}</div>
@@ -581,7 +596,7 @@ export default function ClientDetailPage() {
     {pauseOpen && <form className="content-card ads-pause-form client-tab-section tab-ads" onSubmit={pauseAds}><div><p className="eyebrow">Pausar campaña</p><h3>¿Por qué se pausarán los ADS?</h3><p className="muted">El motivo quedará visible en el cliente y en el historial.</p></div><label>Motivo de pausa<textarea rows="4" maxLength="2000" value={pauseReason} onChange={(event) => setPauseReason(event.target.value)} placeholder="Ej. CPL alto, método de pago rechazado o esperando aprobación del cliente…" required /></label><div className="section-actions"><button className="secondary-button" type="button" disabled={saving} onClick={() => { setPauseOpen(false); setPauseReason('') }}>Cancelar</button><button className="danger-button" disabled={saving}>{saving ? 'Pausando…' : 'Confirmar pausa'}</button></div></form>}
     {client.status === 'ADS PAUSED' && <section className="content-card ads-pause-summary client-tab-section tab-ads"><div><p className="eyebrow">ADS PAUSED</p><h3>Campaña pausada</h3><p data-no-translate>{client.ads_pause_reason}</p><small>{client.ads_paused_at ? t(`Pausada el ${new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(client.ads_paused_at))}`) : ''}</small></div>{canEdit && <button className="primary-button compact-button" type="button" disabled={saving} onClick={resumeAds}>{saving ? 'Reactivando…' : 'Reactivar ADS'}</button>}</section>}
     <div className="client-tab-section tab-ads">
-      {activeTab === 'ads' && <ClientPerformancePanel clientId={client.id} />}
+      {activeTab === 'ads' && (client.meta_manual ? <ManualMetaPanel clientId={client.id} /> : <ClientPerformancePanel clientId={client.id} />)}
       <GhlMetricsPanel client={client} canEdit={canEdit} onClientUpdated={() => refresh()} />
       <AdsReportsPanel client={client} canEdit={canEdit} />
     </div>

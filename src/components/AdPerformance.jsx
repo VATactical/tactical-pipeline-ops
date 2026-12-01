@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useLanguage } from '../i18n/LanguageContext'
 import { THRESHOLDS, loadHookRateData, tone } from '../services/hookRateService'
+import { loadAdsReports } from '../services/adsReportService'
 
 // Shared pieces of the ad performance views: the agency-wide Ads page (Performance tab) and the
 // client's Campaign tab in the dossier.
@@ -133,5 +134,39 @@ export function ClientPerformancePanel({ clientId }) {
         {t(showAds ? 'Ocultar anuncios' : 'Ver anuncios')} (<span data-no-translate>{client.ads.length}</span>) {showAds ? '▴' : '▾'}</button>
       {showAds && <div className="mb-table-wrap cp-ads"><AdsTable ads={client.ads} /></div>}
     </>}
+  </section>
+}
+
+// Clients whose ad account TP OPS cannot read (a personal ad account, no access): the numbers come from the
+// latest ADS report entered by hand below ("Reportes de ADS"), with CTR, CPM and CPL worked out from it.
+export function ManualMetaPanel({ clientId }) {
+  const { t } = useLanguage()
+  const [report, setReport] = useState(undefined)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    loadAdsReports(clientId).then((rows) => setReport(rows[0] || null)).catch((loadError) => setError(t(loadError.message || 'No se pudo cargar el reporte.')))
+  }, [clientId, t])
+  if (error) return <section className="content-card"><p className="form-error" role="alert">{error}</p></section>
+  if (report === undefined) return <section className="content-card"><p className="muted">{t('Cargando rendimiento…')}</p></section>
+  const head = <div className="section-heading"><div><p className="eyebrow">{t('Rendimiento · métricas manuales')}</p>
+    <h3>{report ? `${report.period_start} → ${report.period_end}` : t('Sin métricas registradas')}</h3>
+    <p className="muted">{t('TP OPS no tiene acceso a esta cuenta publicitaria (por ejemplo, una cuenta personal). Registra las métricas de Meta a mano en “Reportes de ADS”, abajo.')}</p></div>
+    <span className="mb-pill draft">{t('Manual')}</span></div>
+  if (!report) return <section className="content-card client-performance">{head}</section>
+  const spend = Number(report.spend || 0), impressions = Number(report.impressions || 0), clicks = Number(report.clicks || 0), leads = Number(report.leads || 0)
+  const metric = (label, node) => <div className="cp-metric"><span>{label}</span>{node}</div>
+  const value = (text) => <span className="hr-metric" data-no-translate>{text}</span>
+  return <section className="content-card client-performance">
+    {head}
+    <div className="cp-metrics">
+      {metric(t('Gasto'), value(money(spend)))}
+      {metric(t('Impresiones'), value(count(impressions)))}
+      {metric(t('Clics'), value(count(clicks)))}
+      {metric('CTR', value(impressions ? pct(clicks / impressions) : '—'))}
+      {metric('CPM', value(impressions ? money((spend * 1000) / impressions) : '—'))}
+      {metric(t('Leads Meta'), value(count(leads)))}
+      {metric('CPL', value(leads ? money(spend / leads) : '—'))}
+      {metric(t('Citas'), value(count(report.appointments)))}
+    </div>
   </section>
 }
