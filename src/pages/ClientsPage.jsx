@@ -10,15 +10,16 @@ import { usePageTrail } from '../components/navigation'
 const requiredFields = ['legal_name', 'owner_name', 'phone', 'contact_phone', 'email', 'address', 'target_zip_codes', 'legal_business_info', 'services', 'offer', 'domain', 'website_url', 'gbp_status', 'onboarding_date', 'target_launch_date', 'ad_strategy', 'ghl_subaccount_link', 'drive_folder_link', 'facebook_business_info', 'meta_assets_info', 'retell_agent_id', 'make_scenario_link', 'slack_channel_link']
 const statuses = ['Todos', 'ONBOARDING', 'A2P SUBMITTED', 'ADS LIVE', 'ADS PAUSED', 'CRUISE CONTROL']
 const naturalCode = (value) => Number(String(value).match(/\d+/)?.[0] || 0)
-const dossierComplete = (client) => requiredFields.every((key) => client[key] && !/pendiente|confirmar|verificar|bloquead|rechazad/i.test(String(client[key])))
+// Without the Google Business service, its fields are not required.
+const dossierComplete = (client) => requiredFields.every((key) => (key === 'gbp_status' && client.gbp_enabled === false) || (client[key] && !/pendiente|confirmar|verificar|bloquead|rechazad/i.test(String(client[key]))))
 
 // Three compact chips (GBP · Meta · GHL); the full status lives in the tooltip and aria-label.
 function ClientIntegrationIndicators({ client }) {
   const { t } = useLanguage()
-  const toneOf = (value) => value == null ? 'pending' : value ? 'positive' : 'negative'
-  const markOf = (value) => value == null ? '—' : value ? '✓' : '✕'
+  const toneOf = (value) => value === 'na' ? 'na' : value == null ? 'pending' : value ? 'positive' : 'negative'
+  const markOf = (value) => value === 'na' ? 'N/A' : value == null ? '—' : value ? '✓' : '✕'
   const items = [
-    { key: 'gbp', short: 'GBP', name: t('Acceso GBP'), value: client.gbp_access_confirmed, label: client.gbp_access_confirmed === true ? 'Acceso confirmado' : client.gbp_access_confirmed === false ? 'Sin acceso' : 'Pendiente' },
+    { key: 'gbp', short: 'GBP', name: t('Acceso GBP'), value: client.gbp_enabled === false ? 'na' : client.gbp_access_confirmed, label: client.gbp_enabled === false ? 'Sin servicio de Google Business' : client.gbp_access_confirmed === true ? 'Acceso confirmado' : client.gbp_access_confirmed === false ? 'Sin acceso' : 'Pendiente' },
     { key: 'meta', short: 'Meta', name: t('Método de pago en Meta'), value: client.meta_payment_method_confirmed, label: client.meta_payment_method_confirmed == null ? 'Pendiente' : client.meta_payment_method_confirmed ? 'Agregado' : 'No agregado' },
     { key: 'ghl', short: 'GHL', name: t('Método de pago en GHL'), value: client.payment_method_confirmed, label: client.payment_method_confirmed == null ? 'Pendiente' : client.payment_method_confirmed ? 'Agregado' : 'No agregado' },
   ]
