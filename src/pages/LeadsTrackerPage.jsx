@@ -3,19 +3,39 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useLanguage } from '../i18n/LanguageContext'
 import LoadingScreen from '../components/LoadingScreen'
-import { loadLeadTracker, nextStatus, setLeadStatus } from '../services/leadTrackerService'
+import { LEAD_STATUSES, loadLeadTracker, setLeadStatus } from '../services/leadTrackerService'
 
-// Ads → Leads: follow-up of every lead per client.
+// Ads → Leads: follow-up of every lead, grouped by client.
 //   ✗ not contacted · — in progress (called/texted or answered, no appointment) · ✓ done (appointment)
-// The status comes from GHL calls and Slack (appointment notices, team replies); a click changes it by hand.
+// The status comes from GHL calls and Slack (appointment notices, team replies); the buttons change it by hand.
 
 const STATUS = {
-  new: { icon: '✗', label: 'No contactado', className: 'lead-status-new' },
-  in_progress: { icon: '—', label: 'En progreso', className: 'lead-status-progress' },
-  done: { icon: '✓', label: 'Hecho', className: 'lead-status-done' },
+  new: { icon: '✗', label: 'No contactado', key: 'new' },
+  in_progress: { icon: '—', label: 'En progreso', key: 'progress' },
+  done: { icon: '✓', label: 'Hecho', key: 'done' },
 }
 
 const estDateTime = (value) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(value))
+const codeNumber = (code) => Number(String(code || '').replace(/\D/g, '')) || 9999
+const sinceText = (value, t) => {
+  const hours = (Date.now() - new Date(value).getTime()) / 3600000
+  if (hours < 1) return t('hace menos de 1 h')
+  if (hours < 48) return t('hace {n} h').replace('{n}', Math.round(hours))
+  return t('hace {n} días').replace('{n}', Math.round(hours / 24))
+}
+
+function StatusIcon({ status }) {
+  const info = STATUS[status] || STATUS.new
+  return <span className={`lead-dot lead-dot-${info.key}`} aria-hidden="true">{status === 'in_progress' ? <i /> : info.icon}</span>
+}
+
+function Counts({ row, t }) {
+  return <span className="lead-counts">
+    {LEAD_STATUSES.map((key) => <span key={key} className={`lead-count lead-count-${STATUS[key].key}`} title={t(STATUS[key].label)}>
+      <StatusIcon status={key} /> {row[key]}
+    </span>)}
+  </span>
+}
 
 export default function LeadsTrackerPage() {
   const { t } = useLanguage()
@@ -23,8 +43,9 @@ export default function LeadsTrackerPage() {
   const canEdit = profile?.role === 'superadmin' || Boolean(profile?.permissions?.clients_edit)
   const [leads, setLeads] = useState(null)
   const [days, setDays] = useState(30)
-  const [client, setClient] = useState('')
   const [status, setStatus] = useState('')
+  const [search, setSearch] = useState('')
+  const [collapsed, setCollapsed] = useState({})
   const [error, setError] = useState('')
   const [saving, setSaving] = useState('')
 
@@ -39,23 +60,34 @@ export default function LeadsTrackerPage() {
   }, [days, t])
   useEffect(() => { refresh() }, [refresh])
 
-  const clients = useMemo(() => {
-    const byClient = new Map()
-    for (const lead of leads || []) {
-      const row = byClient.get(lead.client_id) || { id: lead.client_id, code: lead.client_code, name: lead.business_name, new: 0, in_progress: 0, done: 0, total: 0 }
-      row[lead.status] += 1
-      row.total += 1
-      byClient.set(lead.client_id, row)
-    }
-    return [...byClient.values()].sort((a, b) => b.new - a.new || b.total - a.total)
+  const totals = useMemo(() => {
+    const row = { new: 0, in_progress: 0, done: 0, total: 0 }
+    for (const lead of leads || []) { row[lead.status] += 1; row.total += 1 }
+    return row
   }, [leads])
 
-  const visible = (leads || []).filter((lead) => (!client || lead.client_id === client) && (!status || lead.status === status))
+  const groups = useMemo(() => {
+    const term = search.trim().toLowerCase()
+    const byClient = new Map()
+    for (const lead of leads || []) {
+      const group = byClient.get(lead.client_id) || { id: lead.client_id, code: lead.client_code, name: lead.business_name, new: 0, in_progress: 0, done: 0, total: 0, leads: [] }
+      group[lead.status] += 1
+      group.total += 1
+      const matches = (!status || lead.status === status)
+        && (!term || [lead.lead_name, lead.lead_phone, lead.email, lead.service, lead.client_code, lead.business_name].some((value) => String(value || '').toLowerCase().includes(term)))
+      if (matches) group.leads.push(lead)
+      byClient.set(lead.client_id, group)
+    }
+    return [...byClient.values()]
+      .filter((group) => group.leads.length)
+      .sort((a, b) => codeNumber(a.code) - codeNumber(b.code))
+      .map((group) => ({ ...group, leads: group.leads.sort((a, b) => new Date(b.posted_at) - new Date(a.posted_at)) }))
+  }, [leads, status, search])
 
-  const cycle = async (lead) => {
-    if (!canEdit || saving) return
-    const target = nextStatus(lead.status)
-    setSaving(lead.message_ts)
+  const change = async (lead, target) => {
+    if (!canEdit || saving || target === lead.status) return
+    const id = `${lead.channel_id}-${lead.message_ts}`
+    setSaving(id)
     try {
       const manual = await setLeadStatus(lead, target)
       setLeads((current) => current.map((row) => row.message_ts === lead.message_ts && row.channel_id === lead.channel_id
@@ -70,12 +102,14 @@ export default function LeadsTrackerPage() {
 
   if (!leads) return <LoadingScreen />
 
+  const allCollapsed = groups.length > 0 && groups.every((group) => collapsed[group.id])
+
   return <div className="page-stack leads-tracker">
     <header className="page-header">
       <div>
         <p className="eyebrow">{t('Seguimiento de leads')}</p>
         <h2>{t('Leads por cliente')}</h2>
-        <p className="muted">{t('✗ No contactado · — En progreso (llamado o con respuesta, sin cita) · ✓ Hecho (cita agendada). El estado sale de GHL y Slack; haz clic en el ícono para cambiarlo.')}</p>
+        <p className="muted">{t('El estado sale de GHL (llamadas, SMS, respuestas) y de Slack (citas, respuestas del equipo). Puedes cambiarlo con los botones de cada lead.')}</p>
       </div>
       <div className="header-actions">
         <select value={days} onChange={(event) => setDays(Number(event.target.value))} aria-label={t('Periodo')}>
@@ -89,56 +123,96 @@ export default function LeadsTrackerPage() {
 
     {error && <p className="form-error">{error}</p>}
 
-    <div className="lead-client-cards">
-      <button type="button" className={`lead-client-card ${client ? '' : 'active'}`} onClick={() => setClient('')}>
-        <strong>{t('Todos')}</strong>
-        <span><b className="lead-status-new">✗ {(leads || []).filter((lead) => lead.status === 'new').length}</b> <b className="lead-status-progress">— {(leads || []).filter((lead) => lead.status === 'in_progress').length}</b> <b className="lead-status-done">✓ {(leads || []).filter((lead) => lead.status === 'done').length}</b></span>
+    <div className="lead-kpis" role="group" aria-label={t('Filtrar por estado')}>
+      <button type="button" className={`lead-kpi lead-kpi-all ${status ? '' : 'active'}`} onClick={() => setStatus('')}>
+        <span className="lead-kpi-label">{t('Todos los leads')}</span>
+        <strong>{totals.total}</strong>
+        <span className="lead-kpi-bar" aria-hidden="true">
+          {LEAD_STATUSES.map((key) => <i key={key} className={`lead-bar-${STATUS[key].key}`} style={{ flexGrow: totals[key] }} />)}
+        </span>
       </button>
-      {clients.map((row) => <button key={row.id} type="button" className={`lead-client-card ${client === row.id ? 'active' : ''}`} onClick={() => setClient(client === row.id ? '' : row.id)}>
-        <strong data-no-translate>{row.code} · {row.name}</strong>
-        <span><b className="lead-status-new">✗ {row.new}</b> <b className="lead-status-progress">— {row.in_progress}</b> <b className="lead-status-done">✓ {row.done}</b></span>
+      {LEAD_STATUSES.map((key) => <button key={key} type="button" className={`lead-kpi lead-kpi-${STATUS[key].key} ${status === key ? 'active' : ''}`} onClick={() => setStatus(status === key ? '' : key)}>
+        <span className="lead-kpi-label"><StatusIcon status={key} /> {t(STATUS[key].label)}</span>
+        <strong>{totals[key]}</strong>
+        <span className="lead-kpi-share">{totals.total ? Math.round((totals[key] / totals.total) * 100) : 0}%</span>
       </button>)}
     </div>
 
-    <div className="lead-status-filter" role="group" aria-label={t('Filtrar por estado')}>
-      {['', 'new', 'in_progress', 'done'].map((key) => <button key={key || 'all'} type="button" className={status === key ? 'active' : ''} onClick={() => setStatus(key)}>
-        {key ? `${STATUS[key].icon} ${t(STATUS[key].label)}` : t('Todos los estados')}</button>)}
+    <div className="lead-toolbar">
+      <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('Buscar lead, teléfono o cliente')} aria-label={t('Buscar lead, teléfono o cliente')} />
+      {groups.length > 0 && <button type="button" className="ghost-button" onClick={() => setCollapsed(allCollapsed ? {} : Object.fromEntries(groups.map((group) => [group.id, true])))}>
+        {allCollapsed ? t('Expandir todo') : t('Contraer todo')}
+      </button>}
     </div>
 
-    <div className="mb-table-wrap">
-      <table className="mb-table lead-table">
-        <thead><tr>
-          <th>{t('Estado')}</th><th>{t('Llegó (EST)')}</th><th>{t('Cliente')}</th><th>{t('Lead')}</th><th>{t('Teléfono')}</th><th>{t('Servicio')}</th><th>{t('Seguimiento')}</th><th></th>
-        </tr></thead>
-        <tbody>
-          {visible.length === 0 && <tr><td colSpan={8} className="muted">{t('No hay leads en este periodo.')}</td></tr>}
-          {visible.map((lead) => {
+    {groups.length === 0 && <div className="lead-empty">{t('No hay leads con estos filtros.')}</div>}
+
+    {groups.map((group) => {
+      const open = !collapsed[group.id]
+      return <section key={group.id} className="lead-group">
+        <header className="lead-group-head">
+          <button type="button" className="lead-group-toggle" aria-expanded={open} onClick={() => setCollapsed((current) => ({ ...current, [group.id]: open }))}>
+            <span className={`lead-chevron ${open ? 'open' : ''}`} aria-hidden="true">›</span>
+            <span className="lead-group-code" data-no-translate>{group.code}</span>
+            <span className="lead-group-name" data-no-translate>{group.name}</span>
+          </button>
+          <Counts row={group} t={t} />
+          <span className="lead-group-bar" aria-hidden="true">
+            {LEAD_STATUSES.map((key) => <i key={key} className={`lead-bar-${STATUS[key].key}`} style={{ flexGrow: group[key] }} />)}
+          </span>
+          <Link className="lead-group-link" to={`/clientes/${group.id}`}>{t('Ver cliente')} →</Link>
+        </header>
+
+        {open && <ul className="lead-list">
+          {group.leads.map((lead) => {
+            const id = `${lead.channel_id}-${lead.message_ts}`
             const info = STATUS[lead.status] || STATUS.new
-            const trail = [
-              lead.appointment_at && `${t('Cita')}: ${estDateTime(lead.appointment_at)}`,
-              lead.first_call_at && `${t('1.ª llamada')}: ${estDateTime(lead.first_call_at)}${lead.calls_out ? ` (${lead.calls_out})` : ''}`,
-              !lead.first_call_at && lead.first_sms_at && `${t('SMS')}: ${estDateTime(lead.first_sms_at)}`,
-              lead.ghl_replied && t('El lead respondió'),
-              lead.manual_status && `${t('Marcado por')} ${lead.status_by_name || t('el equipo')}`,
+            const steps = [
+              lead.first_call_at && { icon: '📞', text: `${t('1.ª llamada')} ${estDateTime(lead.first_call_at)}${lead.calls_out > 1 ? ` · ${lead.calls_out} ${t('llamadas')}` : ''}` },
+              lead.first_sms_at && { icon: '💬', text: `${t('SMS')} ${estDateTime(lead.first_sms_at)}` },
+              lead.ghl_replied && { icon: '↩', text: t('El lead respondió') },
+              lead.appointment_at && { icon: '📅', text: `${t('Cita')} ${estDateTime(lead.appointment_at)}`, done: true },
             ].filter(Boolean)
-            return <tr key={`${lead.channel_id}-${lead.message_ts}`}>
-              <td>
-                <button type="button" className={`lead-status-button ${info.className}`} disabled={!canEdit || saving === lead.message_ts}
-                  title={canEdit ? `${t(info.label)} · ${t('Clic para cambiar')}` : t(info.label)} onClick={() => cycle(lead)}>
-                  <span aria-hidden="true">{info.icon}</span><span className="sr-only">{t(info.label)}</span>
-                </button>
-              </td>
-              <td>{estDateTime(lead.posted_at)}</td>
-              <td><Link to={`/clientes/${lead.client_id}`} data-no-translate>{lead.client_code}</Link></td>
-              <td data-no-translate><strong>{lead.lead_name || '—'}</strong>{lead.email && <small className="mb-sub">{lead.email}</small>}</td>
-              <td data-no-translate>{lead.lead_phone ? <a href={`tel:${lead.lead_phone.replace(/[^\d+]/g, '')}`}>{lead.lead_phone}</a> : '—'}</td>
-              <td data-no-translate>{lead.service || '—'}{(lead.budget || lead.timeline) && <small className="mb-sub">{[lead.budget, lead.timeline].filter(Boolean).join(' · ')}</small>}</td>
-              <td>{trail.length ? trail.map((line) => <small key={line} className="mb-sub">{line}</small>) : <span className="mb-muted">—</span>}</td>
-              <td>{lead.slack_url ? <a href={lead.slack_url} target="_blank" rel="noreferrer">{t('Slack')} ↗</a> : <span className="lead-muted">GHL</span>}</td>
-            </tr>
+            return <li key={id} className={`lead-row lead-row-${info.key}`}>
+              <div className="lead-main">
+                <div className="lead-name-line">
+                  <StatusIcon status={lead.status} />
+                  <strong data-no-translate>{lead.lead_name || t('Sin nombre')}</strong>
+                  <span className="lead-source">{lead.slack_url ? <a href={lead.slack_url} target="_blank" rel="noreferrer">Slack ↗</a> : 'GHL'}</span>
+                </div>
+                <div className="lead-meta">
+                  <span title={estDateTime(lead.posted_at)}>{estDateTime(lead.posted_at)} EST · {sinceText(lead.posted_at, t)}</span>
+                  {lead.lead_phone && <a href={`tel:${lead.lead_phone.replace(/[^\d+]/g, '')}`} data-no-translate>📱 {lead.lead_phone}</a>}
+                  {lead.email && <a href={`mailto:${lead.email}`} data-no-translate>✉ {lead.email}</a>}
+                </div>
+                {(lead.service || lead.budget || lead.timeline) && <div className="lead-tags" data-no-translate>
+                  {lead.service && <span>{lead.service}</span>}
+                  {lead.budget && <span>💲 {lead.budget}</span>}
+                  {lead.timeline && <span>⏱ {lead.timeline}</span>}
+                </div>}
+              </div>
+
+              <div className="lead-follow">
+                <span className="lead-follow-title">{t('Seguimiento')}</span>
+                {steps.length
+                  ? <ol className="lead-steps">{steps.map((step) => <li key={step.text} className={step.done ? 'done' : ''}><span aria-hidden="true">{step.icon}</span> {step.text}</li>)}</ol>
+                  : <span className="lead-follow-none">{t('Sin llamadas ni mensajes registrados')}</span>}
+                {lead.manual_status && <small className="lead-manual">✎ {t('Marcado por')} {lead.status_by_name || t('el equipo')}</small>}
+              </div>
+
+              <div className="lead-actions" role="group" aria-label={t('Cambiar estado')}>
+                {LEAD_STATUSES.map((key) => <button key={key} type="button"
+                  className={`lead-action lead-action-${STATUS[key].key} ${lead.status === key ? 'active' : ''}`}
+                  aria-pressed={lead.status === key} disabled={!canEdit || saving === id}
+                  title={canEdit ? t(STATUS[key].label) : t('Solo quien puede editar clientes cambia el estado')}
+                  onClick={() => change(lead, key)}>
+                  <StatusIcon status={key} /><span>{t(STATUS[key].label)}</span>
+                </button>)}
+              </div>
+            </li>
           })}
-        </tbody>
-      </table>
-    </div>
+        </ul>}
+      </section>
+    })}
   </div>
 }
