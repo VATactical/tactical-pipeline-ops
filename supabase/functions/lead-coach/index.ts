@@ -52,8 +52,10 @@ const decode = (text: string) => text
 // Lead notices come from LeadConnector/GHL (or Make). TP OPS' and Viktor's own posts mention leads too: never count them.
 let OWN_BOT = "";
 const fromLeadSource = (message: Message) => Boolean(message.bot_id) && message.bot_id !== OWN_BOT && !/tp\s*ops|viktor/i.test(`${message.bot_profile?.name || ""} ${message.username || ""}`);
-const isLeadNotice = (message: Message) => fromLeadSource(message) && /\blead\b/i.test(message.text || "") && !/appointment|booked|cita|not called/i.test(message.text || "");
-const isAppointment = (message: Message) => fromLeadSource(message) && /appointment|booked|cita/i.test(message.text || "");
+// The notice type comes from its title (first line): lead notices can mention "booked appointments" in the footer.
+const noticeTitle = (message: Message) => decode(message.text || "").split("\n").map((line) => line.trim()).find(Boolean) || "";
+const isAppointment = (message: Message) => fromLeadSource(message) && /appointment|booked|cita|agendad/i.test(noticeTitle(message));
+const isLeadNotice = (message: Message) => fromLeadSource(message) && /\blead\b/i.test(message.text || "") && !isAppointment(message) && !/not called/i.test(message.text || "");
 
 // LeadConnector notices come as "Key: value" lines or "Question?" followed by the answer.
 export function parseLead(raw: string): Lead {
