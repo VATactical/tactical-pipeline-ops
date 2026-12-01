@@ -4,14 +4,16 @@ import { useLanguage } from '../i18n/LanguageContext'
 import LoadingScreen from '../components/LoadingScreen'
 
 // Agency-wide ads in one place: Campaigns (the campaign setup per client, formerly Media Buyer) and
-// Performance (hook rate, funnel diagnosis and lead calls). Each client's own view lives in the
+// Performance (hook rate, funnel diagnosis and lead calls) and Leads (follow-up status of every lead). Each client's own view lives in the
 // dossier's Campaign tab.
 const MediaBuyerPage = lazy(() => import('./MediaBuyerPage'))
 const HookRatePage = lazy(() => import('./HookRatePage'))
+const LeadsTrackerPage = lazy(() => import('./LeadsTrackerPage'))
 
 const TABS = [
   { key: 'rendimiento', label: 'Rendimiento' },
   { key: 'campanas', label: 'Campañas' },
+  { key: 'leads', label: 'Leads' },
 ]
 
 export default function AdsPage() {
@@ -29,7 +31,7 @@ export default function AdsPage() {
         className={active === tab.key ? 'active' : ''} onClick={() => select(tab.key)}>{t(tab.label)}</button>)}
     </nav>
     <Suspense fallback={<LoadingScreen />}>
-      {active === 'campanas' ? <MediaBuyerPage /> : <HookRatePage />}
+      {active === 'campanas' ? <MediaBuyerPage /> : active === 'leads' ? <LeadsTrackerPage /> : <HookRatePage />}
     </Suspense>
   </div>
 }

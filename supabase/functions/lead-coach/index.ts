@@ -6,7 +6,12 @@ import { createClient } from "npm:@supabase/supabase-js@2.116.0";
 //     ready-to-send message for the client (WhatsApp/SMS): lead details + "call them in 5 minutes".
 //  2. 2 hours later, if nothing shows the lead was handled (no appointment notice with the lead's name
 //     or phone, no reply from the team in the thread), it leaves a follow-up message for the client.
-//     Follow-ups only go out 8 AM–8 PM EST; leads older than 36 h are left alone.
+//     Follow-ups only go out 8 AM–8 PM EST; leads older than 36 h are left alone. Clients whose GHL calls
+//     TP OPS already reads skip it (they get the "lead not called" alert instead).
+//  3. Keeps every lead with its status for Ads → Leads: appointment booked (LeadConnector notice with the
+//     lead's name/phone) or contacted (a person replied in the lead's thread). { "backfill_days": 30 } loads
+//     older leads without posting anything. GHL leads whose notice never reached Slack are added too
+//     (channel_id "ghl", message_ts = GHL contact id).
 // Both go to the lead's thread and also to the channel (reply_broadcast), mentioning the CSM team
 // (onboarding/CSM department in TP OPS) so someone is notified: there is no single owner per client.
 // Language: Spanish when the dossier's onboarding call language is Spanish, English otherwise.
@@ -44,8 +49,11 @@ const decode = (text: string) => text
   .replace(/<tel:[^|>]+\|([^>]+)>/g, "$1").replace(/<mailto:[^|>]+\|([^>]+)>/g, "$1").replace(/<(https?:\/\/[^|>]+)\|[^>]*>/g, "$1").replace(/<(https?:\/\/[^>]+)>/g, "$1")
   .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/:[a-z0-9_+-]+:/g, "").replace(/[*_]/g, "");
 
-const isLeadNotice = (message: Message) => Boolean(message.bot_id) && /\blead\b/i.test(message.text || "") && !/appointment|booked|cita/i.test(message.text || "");
-const isAppointment = (message: Message) => Boolean(message.bot_id) && /appointment|booked|cita/i.test(message.text || "");
+// Lead notices come from LeadConnector/GHL (or Make). TP OPS' and Viktor's own posts mention leads too: never count them.
+let OWN_BOT = "";
+const fromLeadSource = (message: Message) => Boolean(message.bot_id) && message.bot_id !== OWN_BOT && !/tp\s*ops|viktor/i.test(`${message.bot_profile?.name || ""} ${message.username || ""}`);
+const isLeadNotice = (message: Message) => fromLeadSource(message) && /\blead\b/i.test(message.text || "") && !/appointment|booked|cita|not called/i.test(message.text || "");
+const isAppointment = (message: Message) => fromLeadSource(message) && /appointment|booked|cita/i.test(message.text || "");
 
 // LeadConnector notices come as "Key: value" lines or "Question?" followed by the answer.
 export function parseLead(raw: string): Lead {
@@ -97,73 +105,124 @@ function followUpDraft(owner: string, business: string, lead: Lead, at: string, 
 
 const draftBlock = (title: string, body: string) => `${title}\n\`\`\`${body}\`\`\``;
 
-async function run(admin: Admin) {
-  const [{ data: clients }, { data: profiles }, { data: states }] = await Promise.all([
+async function run(admin: Admin, backfillDays = 0) {
+  const lookbackHours = backfillDays > 0 ? Math.min(backfillDays, 90) * 24 : 36;
+  const since = new Date(Date.now() - lookbackHours * 3600000).toISOString();
+  const [{ data: clients }, { data: profiles }, { data: states }, { data: ghl }] = await Promise.all([
     admin.from("clients").select("id, code, business_name, owner_name, onboarding_call_language, slack_channel_link").eq("archived", false),
     admin.from("profiles").select("full_name").eq("active", true),
-    admin.from("lead_coach").select("channel_id, message_ts, followed_up_at, handled_at, skipped, lead_name, lead_phone, service, budget, timeline, client_id").gte("posted_at", new Date(Date.now() - 36 * 3600000).toISOString()),
+    admin.from("lead_coach").select("channel_id, message_ts, followed_up_at, contacted_at, appointment_at, skipped, lead_name, lead_phone, service, budget, timeline, client_id").gte("posted_at", since),
+    admin.from("client_lead_followups").select("client_id").gte("checked_at", new Date(Date.now() - 86400000).toISOString()),
   ]);
   const team = new Set((profiles || []).map((profile) => String(profile.full_name || "").toLowerCase().split(/\s+/)[0]).filter((name) => name.length > 2));
   const known = new Map((states || []).map((row) => [`${row.channel_id}|${row.message_ts}`, row]));
-  const result = { drafts: 0, followUps: 0, handled: 0, skipped: 0, errors: [] as string[] };
-  const oldest = String(Math.floor(Date.now() / 1000) - 36 * 3600);
+  // Clients whose GHL calls TP OPS already reads get the "lead not called" alert from that; no second follow-up here.
+  const ghlTracked = new Set((ghl || []).map((row) => row.client_id));
+  const result = { recorded: 0, drafts: 0, followUps: 0, booked: 0, contacted: 0, skipped: 0, errors: [] as string[] };
+  const oldest = String(Math.floor(Date.now() / 1000) - lookbackHours * 3600);
   const hour = estHour();
+  const me = await slack("auth.test", {});
+  OWN_BOT = String(me.bot_id || "");
   const { data: csm } = await admin.rpc("onboarding_team_slack_mentions");
   const mention = String(csm || "").trim();
 
   for (const client of clients || []) {
     const channel = String(client.slack_channel_link || "").match(/C[A-Z0-9]{8,}/)?.[0];
     if (!channel) continue;
-    const history = await slack("conversations.history", { channel, oldest, limit: "200" });
-    if (!history.ok) { if (history.error !== "not_in_channel") result.errors.push(`${client.code}: ${history.error}`); continue; }
-    const messages = ((history.messages || []) as Message[]).sort((a, b) => Number(a.ts) - Number(b.ts));
+    const messages: Message[] = [];
+    let cursor = "";
+    for (let page = 0; page < 10; page += 1) {
+      const history = await slack("conversations.history", { channel, oldest, limit: "200", ...(cursor ? { cursor } : {}) });
+      if (!history.ok) { if (history.error !== "not_in_channel") result.errors.push(`${client.code}: ${history.error}`); break; }
+      messages.push(...((history.messages || []) as Message[]));
+      cursor = String((history.response_metadata as { next_cursor?: string } | undefined)?.next_cursor || "");
+      if (!history.has_more || !cursor) break;
+    }
+    messages.sort((a, b) => Number(a.ts) - Number(b.ts));
     const spanish = /spanish|espa/i.test(String(client.onboarding_call_language || ""));
     const owner = firstName(client.owner_name) || (spanish ? "" : "there");
 
-    for (const message of messages.filter(isLeadNotice)) {
+    const leadNotices = messages.filter(isLeadNotice);
+    if (backfillDays) {
+      // Rows recorded from messages that are not lead notices (e.g. TP OPS' own alerts) are removed.
+      const valid = new Set(leadNotices.map((message) => message.ts));
+      const stale = (states || []).filter((row) => row.channel_id === channel && !valid.has(row.message_ts)).map((row) => row.message_ts);
+      if (stale.length) await admin.from("lead_coach").delete().eq("channel_id", channel).in("message_ts", stale);
+    }
+
+    for (const message of leadNotices) {
       const key = `${channel}|${message.ts}`;
-      const state = known.get(key);
+      let state = known.get(key);
       const ageMinutes = (Date.now() / 1000 - Number(message.ts)) / 60;
 
       if (!state) {
-        if (ageMinutes > 120) continue; // only fresh leads get the first draft
         const lead = parseLead(message.text || "");
         const isTeam = /\btest\b/i.test(message.text || "") || (lead.name && team.has(lead.name.toLowerCase().split(/\s+/)[0]));
-        await admin.from("lead_coach").insert({
+        const draft = !isTeam && !backfillDays && ageMinutes <= 120; // only fresh leads get the first draft
+        const row = {
           channel_id: channel, message_ts: message.ts, client_id: client.id, posted_at: new Date(Number(message.ts) * 1000).toISOString(),
-          lead_name: lead.name, lead_phone: lead.phone, service: lead.service, budget: lead.budget, timeline: lead.timeline,
-          skipped: isTeam ? "team or test lead" : "", drafted_at: isTeam ? null : new Date().toISOString(),
-        });
+          lead_name: lead.name, lead_phone: lead.phone, email: lead.email, service: lead.service, budget: lead.budget, timeline: lead.timeline,
+          skipped: isTeam ? "team or test lead" : "", drafted_at: draft ? new Date().toISOString() : null,
+          followed_up_at: draft ? null : (isTeam || ageMinutes > 120 ? new Date().toISOString() : null),
+        };
+        const { error } = await admin.from("lead_coach").insert(row);
+        if (error) { result.errors.push(`${client.code}: ${error.message}`); continue; }
+        result.recorded += 1;
+        state = { ...row, contacted_at: null, appointment_at: null } as typeof state;
         if (isTeam) { result.skipped += 1; continue; }
-        const title = spanish ? ":speech_balloon: *Mensaje sugerido para el cliente* (cópialo y envíalo por WhatsApp o texto):" : ":speech_balloon: *Suggested message for the client* (copy and send by WhatsApp or text):";
-        await slack("chat.postMessage", { channel, thread_ts: message.ts, reply_broadcast: "true", text: draftBlock(`${mention} ${title}`.trim(), newLeadDraft(owner, lead, spanish)), unfurl_links: "false" });
-        result.drafts += 1;
-        continue;
+        if (draft) {
+          const title = spanish ? ":speech_balloon: *Mensaje sugerido para el cliente* (cópialo y envíalo por WhatsApp o texto):" : ":speech_balloon: *Suggested message for the client* (copy and send by WhatsApp or text):";
+          await slack("chat.postMessage", { channel, thread_ts: message.ts, reply_broadcast: "true", text: draftBlock(`${mention} ${title}`.trim(), newLeadDraft(owner, lead, spanish)), unfurl_links: "false" });
+          result.drafts += 1;
+        }
       }
+      if (!state || state.skipped || state.appointment_at) continue;
 
-      if (state.skipped || state.followed_up_at || state.handled_at || ageMinutes < 120) continue;
-      // Handled? An appointment notice with the lead's name or phone, or a person replying in the lead's thread.
+      // Status: an appointment notice with the lead's name or phone → booked; a person replying in the lead's thread → contacted.
       const lead: Lead = { name: state.lead_name || "", phone: state.lead_phone || "", email: "", service: state.service || "", budget: state.budget || "", timeline: state.timeline || "" };
       const phone = digits(lead.phone);
       const nameRe = lead.name ? new RegExp(lead.name.split(/\s+/)[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
-      const booked = messages.some((other) => Number(other.ts) > Number(message.ts) && isAppointment(other)
-        && ((phone && digits(decode(other.text || "")).includes(phone)) || (phone && decode(other.text || "").replace(/\D/g, "").includes(phone)) || (nameRe && nameRe.test(other.text || ""))));
-      let replied = false;
-      if (!booked && (message.reply_count || 0) > 0) {
-        const replies = await slack("conversations.replies", { channel, ts: message.ts, limit: "50" });
-        replied = ((replies.messages || []) as Message[]).some((reply) => reply.ts !== message.ts && !reply.bot_id && reply.user);
-      }
-      if (booked || replied) {
-        await admin.from("lead_coach").update({ handled_at: new Date().toISOString() }).eq("channel_id", channel).eq("message_ts", message.ts);
-        result.handled += 1;
+      const appointment = messages.find((other) => Number(other.ts) > Number(message.ts) && isAppointment(other)
+        && ((phone && decode(other.text || "").replace(/\D/g, "").includes(phone)) || (nameRe && nameRe.test(other.text || ""))));
+      if (appointment) {
+        await admin.from("lead_coach").update({ appointment_at: new Date(Number(appointment.ts) * 1000).toISOString(), handled_at: new Date().toISOString() }).eq("channel_id", channel).eq("message_ts", message.ts);
+        result.booked += 1;
         continue;
       }
+      if (!state.contacted_at && (message.reply_count || 0) > 0) {
+        const replies = await slack("conversations.replies", { channel, ts: message.ts, limit: "50" });
+        const human = ((replies.messages || []) as Message[]).find((reply) => reply.ts !== message.ts && !reply.bot_id && reply.user);
+        if (human) {
+          await admin.from("lead_coach").update({ contacted_at: new Date(Number(human.ts) * 1000).toISOString(), handled_at: new Date().toISOString() }).eq("channel_id", channel).eq("message_ts", message.ts);
+          (state as Record<string, unknown>).contacted_at = human.ts;
+          result.contacted += 1;
+        }
+      }
+
+      if (backfillDays || state.followed_up_at || state.contacted_at || ageMinutes < 120 || ageMinutes > 36 * 60) continue;
+      if (ghlTracked.has(client.id)) continue;
       if (hour < 8 || hour >= 20) continue; // follow-ups wait for 8 AM–8 PM EST
       const title = spanish ? ":hourglass: *Sin cita después de 2 horas* · mensaje sugerido para el cliente:" : ":hourglass: *No appointment after 2 hours* · suggested follow-up for the client:";
       await slack("chat.postMessage", { channel, thread_ts: message.ts, reply_broadcast: "true", text: draftBlock(`${mention} ${title}`.trim(), followUpDraft(owner || "", String(client.business_name || ""), lead, estClock(message.ts), spanish)), unfurl_links: "false" });
       await admin.from("lead_coach").update({ followed_up_at: new Date().toISOString() }).eq("channel_id", channel).eq("message_ts", message.ts);
       result.followUps += 1;
     }
+  }
+  // Leads GHL has but no LeadConnector notice reached Slack (notification gap): add them so nothing is missed.
+  const { data: ghlLeads } = await admin.from("client_lead_followups").select("client_id, contact_id, lead_name, lead_created_at").gte("lead_created_at", since);
+  const { data: recorded } = await admin.from("lead_coach").select("client_id, lead_name, posted_at, channel_id, message_ts").gte("posted_at", new Date(Date.now() - (lookbackHours + 3) * 3600000).toISOString());
+  const norm = (text: unknown) => String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
+  for (const row of ghlLeads || []) {
+    const at = Date.parse(row.lead_created_at);
+    const seen = (recorded || []).some((lead) => (lead.channel_id === "ghl" && lead.message_ts === row.contact_id)
+      || (lead.client_id === row.client_id && norm(lead.lead_name) && norm(lead.lead_name) === norm(row.lead_name) && Math.abs(Date.parse(lead.posted_at) - at) < 2 * 3600000));
+    if (seen) continue;
+    const isTeam = team.has(norm(row.lead_name).split(" ")[0]);
+    const { error } = await admin.from("lead_coach").insert({
+      channel_id: "ghl", message_ts: row.contact_id, client_id: row.client_id, posted_at: row.lead_created_at,
+      lead_name: row.lead_name || "", skipped: isTeam ? "team or test lead" : "", followed_up_at: new Date().toISOString(),
+    });
+    if (!error) result.recorded += 1;
   }
   return result;
 }
@@ -176,7 +235,8 @@ Deno.serve(async (request: Request) => {
     const { data: valid } = await admin.rpc("verify_integration_webhook_token", { p_integration_name: "slack_ticket_sync", p_token_sha256: await sha256(request.headers.get("x-tp-ops-key")?.trim() || "") });
     if (valid !== true) return json({ error: "Invalid key" }, 401);
     if (!Deno.env.get("SLACK_BOT_TOKEN")) return json({ error: "SLACK_BOT_TOKEN is not configured" }, 400);
-    return json(await run(admin));
+    const body = await request.json().catch(() => ({})) as { backfill_days?: number };
+    return json(await run(admin, Number(body.backfill_days) || 0));
   } catch (error) {
     console.error("Lead coach failed", error);
     return json({ error: String((error as Error).message || error).slice(0, 300) }, 500);
