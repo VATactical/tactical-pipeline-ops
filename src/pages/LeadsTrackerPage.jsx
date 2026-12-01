@@ -140,7 +140,7 @@ export default function LeadsTrackerPage() {
 
     <div className="lead-toolbar">
       <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('Buscar lead, teléfono o cliente')} aria-label={t('Buscar lead, teléfono o cliente')} />
-      {groups.length > 0 && <button type="button" className="ghost-button" onClick={() => setCollapsed(allCollapsed ? {} : Object.fromEntries(groups.map((group) => [group.id, true])))}>
+      {groups.length > 0 && <button type="button" className="secondary-button" onClick={() => setCollapsed(allCollapsed ? {} : Object.fromEntries(groups.map((group) => [group.id, true])))}>
         {allCollapsed ? t('Expandir todo') : t('Contraer todo')}
       </button>}
     </div>
