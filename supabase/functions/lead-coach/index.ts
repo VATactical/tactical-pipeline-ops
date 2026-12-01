@@ -16,6 +16,11 @@ import { createClient } from "npm:@supabase/supabase-js@2.116.0";
 // (onboarding/CSM department in TP OPS) so someone is notified: there is no single owner per client.
 //  4. Appointment booked (LeadConnector notice): replies with a ready-to-send message for the client with the
 //     appointment details and "confirm the visit the day before" (once per notice, only fresh notices).
+// Complete info: name and phone (lead) and name, phone, date/time and address (appointment) are what the client
+// needs. When the LeadConnector notice is missing any of them, they are filled from the client's GHL (contact
+// created at the same time / calendar appointment booked at the same time). Whatever is still missing is
+// pointed out to the team, and an appointment notice with no data and no appointment in GHL gets no client
+// message, only a warning (it is usually a misfire of the GHL automation).
 // Language: Spanish unless the dossier's onboarding call language says English (most clients speak Spanish).
 // Test leads from team members are skipped. Runs every 5 minutes (x-tp-ops-key, 'slack_ticket_sync').
 
@@ -45,7 +50,66 @@ async function slack(method: string, params: Record<string, string>) {
 }
 
 type Message = { ts: string; text?: string; bot_id?: string; user?: string; subtype?: string; thread_ts?: string; reply_count?: number; bot_profile?: { name?: string }; username?: string };
-type Lead = { name: string; phone: string; email: string; service: string; budget: string; timeline: string };
+type Lead = { name: string; phone: string; email: string; service: string; budget: string; timeline: string; address?: string };
+type Row = Record<string, unknown>;
+type Target = { token: string; location: string };
+
+const GHL_BASE = "https://services.leadconnectorhq.com";
+async function ghl(target: Target, path: string, version: string, init: RequestInit = {}): Promise<Row | null> {
+  try {
+    const response = await fetch(`${GHL_BASE}${path}`, { ...init, headers: { Authorization: `Bearer ${target.token}`, Version: version, Accept: "application/json", "Content-Type": "application/json" } });
+    if (!response.ok) return null;
+    return await response.json() as Row;
+  } catch { return null; }
+}
+const str = (value: unknown) => String(value ?? "").trim();
+const fullName = (contact: Row) => [str(contact.firstName), str(contact.lastName)].filter(Boolean).join(" ") || str(contact.contactName);
+const addressOf = (contact: Row) => [str(contact.address1 ?? contact.address), str(contact.city), str(contact.state), str(contact.postalCode)].filter(Boolean).join(", ");
+const phoneDigits = (value: unknown) => str(value).replace(/\D/g, "").slice(-10);
+const estWhen = (iso: unknown) => {
+  const date = new Date(str(iso));
+  return Number.isNaN(date.getTime()) ? "" : `${new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)} EST`;
+};
+
+// GHL contact created around the time of the notice that matches the lead (phone, email or first name);
+// with nothing to match on, the only contact created in that window.
+async function findContact(target: Target, ts: string, hint: { name?: string; phone?: string; email?: string }) {
+  const at = Number(ts) * 1000;
+  const body = await ghl(target, "/contacts/search", "2021-07-28", {
+    method: "POST",
+    body: JSON.stringify({ locationId: target.location, page: 1, pageLimit: 50, filters: [{ field: "dateAdded", operator: "range", value: { gte: new Date(at - 45 * 60000).toISOString(), lte: new Date(at + 15 * 60000).toISOString() } }] }),
+  });
+  const contacts = ((body?.contacts as Row[]) || []);
+  const phone = phoneDigits(hint.phone), email = str(hint.email).toLowerCase(), first = str(hint.name).split(/\s+/)[0]?.toLowerCase();
+  return contacts.find((contact) => (phone && phoneDigits(contact.phone) === phone) || (email && str(contact.email).toLowerCase() === email))
+    || (first ? contacts.find((contact) => str(contact.firstName).toLowerCase() === first) : undefined)
+    || (!phone && !email && !first && contacts.length === 1 ? contacts[0] : undefined);
+}
+
+// Appointment booked in GHL around the time of the notice (or the contact's latest one when the phone is known).
+async function findAppointment(target: Target, ts: string, phone: string) {
+  const at = Number(ts) * 1000;
+  const calendars = ((await ghl(target, `/calendars/?locationId=${target.location}`, "2021-04-15"))?.calendars as Row[]) || [];
+  let best: Row | undefined, bestGap = 20 * 60000;
+  for (const calendar of calendars.slice(0, 10)) {
+    const params = new URLSearchParams({ locationId: target.location, calendarId: str(calendar.id), startTime: String(at - 86400000), endTime: String(at + 120 * 86400000) });
+    const events = ((await ghl(target, `/calendars/events?${params}`, "2021-04-15"))?.events as Row[]) || [];
+    for (const event of events) {
+      const gap = Math.abs(new Date(str(event.dateAdded ?? event.createdAt)).getTime() - at);
+      if (gap < bestGap) { best = event; bestGap = gap; }
+    }
+  }
+  if (!best && phone) {
+    const contact = await findContact(target, ts, { phone });
+    if (contact) {
+      const events = ((await ghl(target, `/contacts/${contact.id}/appointments`, "2021-07-28"))?.events as Row[]) || [];
+      best = events.sort((a, b) => new Date(str(b.dateAdded)).getTime() - new Date(str(a.dateAdded)).getTime())[0];
+    }
+  }
+  if (!best) return null;
+  const contact = best.contactId ? ((await ghl(target, `/contacts/${best.contactId}`, "2021-07-28"))?.contact as Row | undefined) : undefined;
+  return { event: best, contact };
+}
 
 const decode = (text: string) => text
   .replace(/<tel:[^|>]+\|([^>]+)>/g, "$1").replace(/<mailto:[^|>]+\|([^>]+)>/g, "$1").replace(/<(https?:\/\/[^|>]+)\|[^>]*>/g, "$1").replace(/<(https?:\/\/[^>]+)>/g, "$1")
@@ -78,6 +142,7 @@ export function parseLead(raw: string): Lead {
     service: pick(/service|servicio|project|proyecto|interested|material|roof|type of/i),
     budget: pick(/budget|presupuesto/i),
     timeline: pick(/how soon|when|start|timeline|cu[aá]ndo/i),
+    address: [pick(/address|direcci[oó]n/i), pick(/^zip|postal/i)].filter(Boolean).join(" "),
   };
 }
 
@@ -110,8 +175,8 @@ const estHour = () => Number(new Intl.DateTimeFormat("en-US", { timeZone: "Ameri
 
 function details(lead: Lead, spanish: boolean) {
   const rows = spanish
-    ? [["Nombre", lead.name], ["Teléfono", lead.phone], ["Servicio", lead.service], ["Presupuesto", lead.budget], ["Para cuándo", lead.timeline]]
-    : [["Name", lead.name], ["Phone", lead.phone], ["Service", lead.service], ["Budget", lead.budget], ["Timeline", lead.timeline]];
+    ? [["Nombre", lead.name], ["Teléfono", lead.phone], ["Correo", lead.email], ["Dirección", lead.address || ""], ["Servicio", lead.service], ["Presupuesto", lead.budget], ["Para cuándo", lead.timeline]]
+    : [["Name", lead.name], ["Phone", lead.phone], ["Email", lead.email], ["Address", lead.address || ""], ["Service", lead.service], ["Budget", lead.budget], ["Timeline", lead.timeline]];
   return rows.filter(([, value]) => value).map(([label, value]) => `• ${label}: ${value}`).join("\n");
 }
 
@@ -142,6 +207,16 @@ function appointmentDraft(owner: string, appointment: Appointment, spanish: bool
 
 const draftBlock = (title: string, body: string) => `${title}\n\`\`\`${body}\`\`\``;
 
+// Line for the team about the data: what was filled from GHL and what is still missing.
+function dataNote(filled: string[], missing: string[], spanish: boolean) {
+  const parts: string[] = [];
+  if (filled.length) parts.push(spanish ? `:mag: Completé desde GHL: ${filled.join(", ")}.` : `:mag: Filled from GHL: ${filled.join(", ")}.`);
+  if (missing.length) parts.push(spanish
+    ? `:warning: Falta: *${missing.join(", ")}* (no viene en el aviso ni en GHL). Revisen los campos de la automatización de LeadConnector en GHL.`
+    : `:warning: Missing: *${missing.join(", ")}* (not in the notice or in GHL). Check the LeadConnector automation fields in GHL.`);
+  return parts.join(" ");
+}
+
 async function run(admin: Admin, backfillDays = 0) {
   const lookbackHours = backfillDays > 0 ? Math.min(backfillDays, 90) * 24 : 36;
   const since = new Date(Date.now() - lookbackHours * 3600000).toISOString();
@@ -152,6 +227,8 @@ async function run(admin: Admin, backfillDays = 0) {
     admin.from("client_lead_followups").select("client_id").gte("checked_at", new Date(Date.now() - 86400000).toISOString()),
     admin.from("lead_coach_appointments").select("channel_id, message_ts").gte("posted_at", since),
   ]);
+  const { data: ghlTargets } = await admin.rpc("get_ghl_sync_targets", { p_client_id: null });
+  const targets = new Map(((ghlTargets as Row[]) || []).filter((row) => row.token && row.location_id).map((row) => [str(row.client_id), { token: str(row.token), location: str(row.location_id) } as Target]));
   const answeredAppointments = new Set((answered || []).map((row) => `${row.channel_id}|${row.message_ts}`));
   const team = new Set((profiles || []).map((profile) => String(profile.full_name || "").toLowerCase().split(/\s+/)[0]).filter((name) => name.length > 2));
   const known = new Map((states || []).map((row) => [`${row.channel_id}|${row.message_ts}`, row]));
@@ -186,13 +263,43 @@ async function run(admin: Admin, backfillDays = 0) {
       if (answeredAppointments.has(`${channel}|${notice.ts}`)) continue;
       if ((Date.now() / 1000 - Number(notice.ts)) / 60 > 120) continue;
       const appointment = parseAppointment(notice.text || "");
+      const before = { ...appointment };
+      const target = targets.get(String(client.id));
+      let inGhl = false;
+      if (target && (!appointment.name || !appointment.phone || !appointment.when || !appointment.address)) {
+        const found = await findAppointment(target, notice.ts, appointment.phone);
+        if (found) {
+          inGhl = true;
+          const { event, contact } = found;
+          appointment.name ||= contact ? fullName(contact) : str(event.title);
+          appointment.phone ||= str(contact?.phone);
+          appointment.when ||= estWhen(event.startTime);
+          appointment.address ||= str(event.address) || (contact ? addressOf(contact) : "");
+        }
+      }
+      const labels: Record<keyof Appointment, string> = spanish
+        ? { name: "nombre", phone: "teléfono", when: "fecha y hora", address: "dirección" }
+        : { name: "name", phone: "phone", when: "date & time", address: "address" };
+      const fields = Object.keys(labels) as (keyof Appointment)[];
+      const filledFromGhl = fields.filter((key) => !before[key] && appointment[key]).map((key) => labels[key]);
+      const missing = fields.filter((key) => !appointment[key]).map((key) => labels[key]);
       const { error } = await admin.from("lead_coach_appointments").insert({
         channel_id: channel, message_ts: notice.ts, client_id: client.id, posted_at: new Date(Number(notice.ts) * 1000).toISOString(),
         lead_name: appointment.name, lead_phone: appointment.phone, appointment_when: appointment.when, drafted_at: new Date().toISOString(),
       });
       if (error) { result.errors.push(`${client.code}: ${error.message}`); continue; }
+      if (!appointment.name && !appointment.phone && !appointment.when && !inGhl) {
+        // Empty notice and no appointment in GHL: usually a misfire of the automation. Warn the team, nothing for the client.
+        const warning = spanish
+          ? `:warning: Este aviso de cita llegó vacío y no encontré ninguna cita nueva en el calendario de GHL. Puede ser un disparo en falso de la automatización: revisen el workflow de LeadConnector antes de avisarle al cliente.`
+          : `:warning: This appointment notice came in empty and there is no new appointment in the GHL calendar. It may be a misfire of the automation: check the LeadConnector workflow before telling the client.`;
+        await slack("chat.postMessage", { channel, thread_ts: notice.ts, text: `${mention} ${warning}`.trim(), unfurl_links: "false" });
+        result.appointmentDrafts += 1;
+        continue;
+      }
       const title = spanish ? ":calendar: *Cita agendada* · mensaje sugerido para el cliente (cópialo y envíalo por WhatsApp o texto):" : ":calendar: *Appointment booked* · suggested message for the client (copy and send by WhatsApp or text):";
-      await slack("chat.postMessage", { channel, thread_ts: notice.ts, reply_broadcast: "true", text: draftBlock(`${mention} ${title}`.trim(), appointmentDraft(owner, appointment, spanish)), unfurl_links: "false" });
+      const note = dataNote(filledFromGhl, missing, spanish);
+      await slack("chat.postMessage", { channel, thread_ts: notice.ts, reply_broadcast: "true", text: `${draftBlock(`${mention} ${title}`.trim(), appointmentDraft(owner, appointment, spanish))}${note ? `\n${note}` : ""}`, unfurl_links: "false" });
       result.appointmentDrafts += 1;
     }
 
@@ -211,6 +318,24 @@ async function run(admin: Admin, backfillDays = 0) {
 
       if (!state) {
         const lead = parseLead(message.text || "");
+        if (lead.name && String(client.business_name || "").toLowerCase().includes(lead.name.toLowerCase())) lead.name = ""; // title "NEW LEAD — <business>"
+        const before = { ...lead };
+        const target = targets.get(String(client.id));
+        if (target && !backfillDays && ageMinutes <= 120 && (!lead.name || !lead.phone || !lead.email || !lead.address)) {
+          const contact = await findContact(target, message.ts, lead);
+          if (contact) {
+            lead.name ||= fullName(contact);
+            lead.phone ||= str(contact.phone);
+            lead.email ||= str(contact.email);
+            lead.address ||= addressOf(contact);
+          }
+        }
+        const leadLabels = spanish
+          ? { name: "nombre", phone: "teléfono", email: "correo", address: "dirección" }
+          : { name: "name", phone: "phone", email: "email", address: "address" };
+        const leadFilled = (Object.keys(leadLabels) as (keyof typeof leadLabels)[]).filter((key) => !before[key] && lead[key]).map((key) => leadLabels[key]);
+        // Name and phone are what the client needs to call; email and address are nice to have.
+        const leadMissing = (["name", "phone"] as const).filter((key) => !lead[key]).map((key) => leadLabels[key]);
         const isTeam = /\btest\b/i.test(message.text || "") || (lead.name && team.has(lead.name.toLowerCase().split(/\s+/)[0]));
         const draft = !isTeam && !backfillDays && ageMinutes <= 120; // only fresh leads get the first draft
         const row = {
@@ -226,7 +351,8 @@ async function run(admin: Admin, backfillDays = 0) {
         if (isTeam) { result.skipped += 1; continue; }
         if (draft) {
           const title = spanish ? ":speech_balloon: *Mensaje sugerido para el cliente* (cópialo y envíalo por WhatsApp o texto):" : ":speech_balloon: *Suggested message for the client* (copy and send by WhatsApp or text):";
-          await slack("chat.postMessage", { channel, thread_ts: message.ts, reply_broadcast: "true", text: draftBlock(`${mention} ${title}`.trim(), newLeadDraft(owner, lead, spanish)), unfurl_links: "false" });
+          const note = dataNote(leadFilled, leadMissing, spanish);
+          await slack("chat.postMessage", { channel, thread_ts: message.ts, reply_broadcast: "true", text: `${draftBlock(`${mention} ${title}`.trim(), newLeadDraft(owner, lead, spanish))}${note ? `\n${note}` : ""}`, unfurl_links: "false" });
           result.drafts += 1;
         }
       }
@@ -281,6 +407,23 @@ async function run(admin: Admin, backfillDays = 0) {
   return result;
 }
 
+// { "check": { "client_code": "C25", "ts": "<notice ts>", "text": "<notice text>" } }: what the coach would fill
+// from GHL for that notice, without posting anything (for testing).
+async function check(admin: Admin, input: { client_code: string; ts: string; text?: string }) {
+  const { data: client } = await admin.from("clients").select("id").eq("code", input.client_code).maybeSingle();
+  const { data: rows } = await admin.rpc("get_ghl_sync_targets", { p_client_id: client?.id || "" });
+  const row = ((rows as Row[]) || [])[0];
+  if (!row) return { error: "no GHL target" };
+  const target = { token: str(row.token), location: str(row.location_id) };
+  const lead = parseLead(input.text || "");
+  const contact = await findContact(target, input.ts, lead);
+  const appointment = await findAppointment(target, input.ts, lead.phone);
+  return {
+    lead: { notice: lead, ghl: contact ? { name: Boolean(fullName(contact)), phone: Boolean(contact.phone), email: Boolean(contact.email), address: Boolean(addressOf(contact)) } : null },
+    appointment: appointment ? { when: estWhen(appointment.event.startTime), contact: Boolean(appointment.contact) } : null,
+  };
+}
+
 Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -289,7 +432,8 @@ Deno.serve(async (request: Request) => {
     const { data: valid } = await admin.rpc("verify_integration_webhook_token", { p_integration_name: "slack_ticket_sync", p_token_sha256: await sha256(request.headers.get("x-tp-ops-key")?.trim() || "") });
     if (valid !== true) return json({ error: "Invalid key" }, 401);
     if (!Deno.env.get("SLACK_BOT_TOKEN")) return json({ error: "SLACK_BOT_TOKEN is not configured" }, 400);
-    const body = await request.json().catch(() => ({})) as { backfill_days?: number };
+    const body = await request.json().catch(() => ({})) as { backfill_days?: number; check?: { client_code: string; ts: string; text?: string } };
+    if (body.check) return json(await check(admin, body.check));
     return json(await run(admin, Number(body.backfill_days) || 0));
   } catch (error) {
     console.error("Lead coach failed", error);
