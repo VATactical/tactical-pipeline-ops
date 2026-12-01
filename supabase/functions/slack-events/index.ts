@@ -1,0 +1,167 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "npm:@supabase/supabase-js@2.116.0";
+
+// Slack Events API endpoint for the TP OPS app (Event Subscriptions → Request URL).
+// Answers Slack's URL check and handles @TP OPS mentions, replying in the message's thread:
+//   @TP OPS status [C28]          client summary (status, Meta, leads, budget/targeting, open tickets)
+//   @TP OPS dossier [C28]         targeting info for the media buyer
+//   @TP OPS budget [C28] 30       sets the daily budget
+//   @TP OPS radius [C28] 20       sets the targeting radius (miles)
+//   @TP OPS address [C28] <text>  sets the ads targeting address
+//   @TP OPS help
+// In a client channel the client is that channel's; elsewhere write the code (C28).
+// Anything else is saved in the client's log (bitácora) as a request for the team, and the bot says so.
+// Slack signs every request: checked with SLACK_SIGNING_SECRET. Replies use SLACK_BOT_TOKEN.
+
+const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://ops.tacticalpipeline.com";
+const encoder = new TextEncoder();
+
+function adminClient() {
+  const secretKeys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}");
+  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.get("SUPABASE_SECRET_KEY") || secretKeys.default;
+  if (!key) throw new Error("Supabase server credential is unavailable.");
+  return createClient(Deno.env.get("SUPABASE_URL")!, key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+type Admin = ReturnType<typeof adminClient>;
+
+async function validSignature(request: Request, body: string) {
+  const secret = Deno.env.get("SLACK_SIGNING_SECRET") || "";
+  const timestamp = request.headers.get("x-slack-request-timestamp") || "";
+  const signature = request.headers.get("x-slack-signature") || "";
+  if (!secret || !timestamp || !signature) return false;
+  if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false;
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`v0:${timestamp}:${body}`)));
+  const expected = `v0=${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  if (expected.length !== signature.length) return false;
+  let diff = 0;
+  for (let index = 0; index < expected.length; index += 1) diff |= expected.charCodeAt(index) ^ signature.charCodeAt(index);
+  return diff === 0;
+}
+
+async function post(channel: string, threadTs: string, text: string) {
+  await fetch("https://slack.com/api/chat.postMessage", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${Deno.env.get("SLACK_BOT_TOKEN") || ""}`, "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({ channel, thread_ts: threadTs, text, unfurl_links: false, unfurl_media: false }),
+  });
+}
+
+type Mention = { channel: string; ts: string; thread_ts?: string; user: string; text: string };
+type Client = Record<string, unknown> & { id: string; code: string; business_name: string };
+
+const money = (value: unknown) => Number(value) > 0 ? `$${Number(value)}/day` : "not set";
+const clean = (text: string) => text.replace(/<@[A-Z0-9]+(\|[^>]*)?>/g, " ").replace(/<(https?:\/\/[^|>]+)\|[^>]*>/g, "$1").replace(/<(https?:\/\/[^>]+)>/g, "$1")
+  .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+
+async function findClient(admin: Admin, channel: string, text: string): Promise<Client | null> {
+  const code = text.match(/\bC(\d{1,3})\b/i);
+  if (code) {
+    const { data } = await admin.from("clients").select("*").ilike("code", `C${Number(code[1])}`).limit(1);
+    if (data?.[0]) return data[0] as Client;
+  }
+  const { data } = await admin.from("clients").select("*").ilike("slack_channel_link", `%${channel}%`).order("archived").limit(1);
+  return (data?.[0] as Client) || null;
+}
+
+async function summary(admin: Admin, client: Client) {
+  const [{ data: meta }, { data: tickets }, { data: leads }] = await Promise.all([
+    admin.from("client_meta_status").select("account_status_label, active_ads, error").eq("client_id", client.id).maybeSingle(),
+    admin.from("ticket_clients").select("tickets(ticket_number, title, status)").eq("client_id", client.id),
+    admin.from("client_lead_notices").select("posted_at").eq("client_id", client.id).eq("kind", "lead").gte("posted_at", new Date(Date.now() - 7 * 86400000).toISOString()),
+  ]);
+  const open = ((tickets || []) as { tickets: { ticket_number: string; title: string; status: string } | null }[])
+    .map((row) => row.tickets).filter((ticket) => ticket && !["Resolved", "Closed"].includes(ticket.status)) as { ticket_number: string; title: string }[];
+  const metaLine = meta?.error ? "Meta: can't read the ad account (not assigned to TpOps)"
+    : meta ? `Meta: ${meta.account_status_label || "?"} · ${meta.active_ads ?? 0} active ads` : "Meta: no ad account checked yet";
+  return [
+    `*${client.code} ${client.business_name}* · ${client.status}${client.archived ? " (archived)" : ""}`,
+    `• ${metaLine}`,
+    `• Leads in Slack (7 days): ${(leads || []).length}`,
+    `• Budget: ${money(client.daily_budget)} · Conversion: ${client.conversion_location || "not set"}`,
+    `• Targeting: ${client.ads_targeting_address || "address missing"} · ${client.targeting_radius_miles ? `${client.targeting_radius_miles} mi` : "radius missing"}`,
+    open.length ? `• Open tickets: ${open.map((ticket) => `${ticket.ticket_number} ${ticket.title}`).join(" | ")}` : "• Open tickets: none",
+    `<${APP_URL}/clientes/${client.id}|Open in TP OPS>`,
+  ].join("\n");
+}
+
+function dossier(client: Client) {
+  return [
+    `*${client.code} ${client.business_name}* · targeting from the TP OPS dossier`,
+    `• Address: ${client.ads_targeting_address || "missing"} · Radius: ${client.targeting_radius_miles ? `${client.targeting_radius_miles} mi` : "missing"}`,
+    `• Daily budget: ${money(client.daily_budget)} · Conversion: ${client.conversion_location || "not set"}`,
+    `• Services: ${String(client.services || "—").replace(/\s*\n\s*/g, ", ")}`,
+    `• Offer: ${client.offer || "—"}`,
+    client.ad_strategy ? `• Strategy: ${String(client.ad_strategy).replace(/\n/g, " ")}` : "",
+    client.kpi ? `• KPI: ${client.kpi}` : "",
+    `<${APP_URL}/clientes/${client.id}|Open in TP OPS>`,
+  ].filter(Boolean).join("\n");
+}
+
+const HELP = [
+  "*TP OPS commands* (in a client channel the client is that channel; elsewhere add the code, e.g. C28):",
+  "• `@TP OPS status` – status, Meta, leads, targeting and open tickets",
+  "• `@TP OPS dossier` – targeting info for the media buyer",
+  "• `@TP OPS budget 30` – daily budget",
+  "• `@TP OPS radius 20` – targeting radius in miles",
+  "• `@TP OPS address 41 Mulberry St, Asheville, NC 28801` – targeting address",
+  "Anything else is saved in the client's log for the team.",
+].join("\n");
+
+async function handleMention(admin: Admin, event: Mention) {
+  const thread = event.thread_ts || event.ts;
+  const text = clean(event.text);
+  const { data: author } = await admin.from("profiles").select("id, full_name, role, permissions, active").ilike("slack_contact", `%${event.user}%`).limit(1).maybeSingle();
+  const canEdit = Boolean(author?.active && (author.role === "superadmin" || (author.permissions as Record<string, boolean> | null)?.clients_edit));
+  const command = text.replace(/^\W+/, "").match(/^(help|status|dossier|budget|radius|address)\b\s*(.*)$/i);
+  if (command?.[1].toLowerCase() === "help") return post(event.channel, thread, HELP);
+
+  const client = await findClient(admin, event.channel, text);
+  if (!client) return post(event.channel, thread, "I couldn't tell which client this is. Write the code, e.g. `@TP OPS status C28`.\n" + HELP);
+  const name = command?.[1].toLowerCase();
+  const rest = (command?.[2] || "").replace(new RegExp(`\\b${client.code}\\b`, "i"), "").trim();
+
+  if (name === "status") return post(event.channel, thread, await summary(admin, client));
+  if (name === "dossier") return post(event.channel, thread, dossier(client));
+  if (name === "budget" || name === "radius" || name === "address") {
+    if (!canEdit) return post(event.channel, thread, ":lock: Only TP OPS users who can edit clients can change the dossier from Slack.");
+    let change: Record<string, unknown> = {};
+    if (name === "budget") { const value = Number(rest.match(/\d+(?:\.\d+)?/)?.[0]); if (!(value >= 1 && value <= 5000)) return post(event.channel, thread, "Write the daily budget in dollars, e.g. `@TP OPS budget 30`."); change = { daily_budget: value }; }
+    if (name === "radius") { const value = Number(rest.match(/\d+/)?.[0]); if (!(value >= 1 && value <= 500)) return post(event.channel, thread, "Write the radius in miles, e.g. `@TP OPS radius 20`."); change = { targeting_radius_miles: value }; }
+    if (name === "address") { if (rest.length < 5) return post(event.channel, thread, "Write the full address, e.g. `@TP OPS address 41 Mulberry St, Asheville, NC 28801`."); change = { ads_targeting_address: rest.slice(0, 300) }; }
+    const { error } = await admin.from("clients").update({ ...change, updated_at: new Date().toISOString() }).eq("id", client.id);
+    if (error) return post(event.channel, thread, `:x: Couldn't update the dossier: ${error.message}`);
+    await admin.from("client_comments").insert({ client_id: client.id, author_id: author?.id || null, kind: "update", body: `Dossier updated from Slack by ${author?.full_name || "Slack"}: ${Object.entries(change).map(([key, value]) => `${key} = ${value}`).join(", ")}` });
+    const { data: fresh } = await admin.from("clients").select("*").eq("id", client.id).single();
+    return post(event.channel, thread, `:white_check_mark: Updated.\n${dossier((fresh || client) as Client)}`);
+  }
+
+  // Free text: keep it in the client's log so the team sees it in TP OPS.
+  const link = `${Deno.env.get("SLACK_WORKSPACE_URL") || "https://tacticalpipel-cck5989.slack.com"}/archives/${event.channel}/p${event.ts.replace(".", "")}`;
+  await admin.from("client_comments").insert({ client_id: client.id, author_id: author?.id || null, kind: "update", body: `Request in Slack from ${author?.full_name || "Slack"}: ${text}\n${link}` });
+  return post(event.channel, thread, `:memo: Saved in ${client.code}'s log in TP OPS so the team can act on it.\nTip: I can do these myself — \`budget 30\`, \`radius 20\`, \`address …\`, \`status\`, \`dossier\`.`);
+}
+
+Deno.serve(async (request: Request) => {
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+  const body = await request.text();
+  let payload: Record<string, unknown> = {};
+  try { payload = JSON.parse(body); } catch { return new Response("Bad payload", { status: 400 }); }
+  if (!(await validSignature(request, body))) return new Response("Invalid signature", { status: 401 });
+  if (payload.type === "url_verification") return new Response(String(payload.challenge || ""), { headers: { "Content-Type": "text/plain" } });
+  // Slack retries if we are slow; the first delivery already did the work.
+  if (request.headers.get("x-slack-retry-num")) return new Response("", { status: 200 });
+
+  const event = payload.event as (Mention & { type?: string; bot_id?: string }) | undefined;
+  if (payload.type === "event_callback" && event?.type === "app_mention" && !event.bot_id) {
+    const admin = adminClient();
+    const { error } = await admin.from("slack_outbox").insert({ kind: "client_comment", channel_id: event.channel, body: "mention", status: "sent", dedupe_key: `mention:${event.channel}:${event.ts}` });
+    if (!error) {
+      const work = handleMention(admin, event).catch((failure) => console.error("Mention failed", failure));
+      // deno-lint-ignore no-explicit-any
+      const runtime = (globalThis as any).EdgeRuntime;
+      if (runtime?.waitUntil) runtime.waitUntil(work); else await work;
+    }
+  }
+  return new Response("", { status: 200 });
+});
