@@ -5,8 +5,9 @@ export type Signal = "ads_live" | "ads_paused" | "payment_error" | "payment_fixe
 
 const ADS = String.raw`(?:campaigns?|ads?|ad ?sets?|campa[nñ]as?|anuncios?)`;
 
-// Plans, questions and negations are not facts: "will launch tomorrow", "can we pause?", "not live yet".
-const NOT_A_FACT = /\b(will|going to|gonna|plan(?:ning)? to|scheduled|tomorrow|tmr|tonight|later|once|when|after|before|need(?:s)? to|should|could|can we|can you|let'?s|not yet|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do not|didn'?t|hasn'?t|haven'?t|no est[aá]n?|todav[ií]a no|vamos a|ma[nñ]ana|programad[ao]|hay que|debemos)\b|\?/i;
+// Plans, questions, requests and negations are not facts: "will launch tomorrow", "can we pause?", "not live yet",
+// "ensure the ad account gets launched asap", "please launch the campaign".
+const NOT_A_FACT = /\b(ensure|make sure|asap|a\.s\.a\.p|gets? (?:it |them )?(?:launched|live|published|activated|turned on)|to be (?:launched|live|published|activated)|has to|have to|must|please (?:launch|publish|activate|turn|get|make|set|pause|stop)|pls (?:launch|publish|activate|pause)|aseg[uú]r(?:a|ate|en)|lo antes posible|por favor (?:lanza|activa|publica|enciende|pausa)|will|going to|gonna|plan(?:ning)? to|scheduled|tomorrow|tmr|tonight|later|once|when|after|before|need(?:s)? to|should|could|can we|can you|let'?s|not yet|isn'?t|aren'?t|wasn'?t|weren'?t|don'?t|do not|didn'?t|hasn'?t|haven'?t|no est[aá]n?|todav[ií]a no|vamos a|ma[nñ]ana|programad[ao]|hay que|debemos)\b|\?/i;
 
 const LIVE = [
   new RegExp(String.raw`\b${ADS}\b[^.\n]{0,40}\b(launched|re-?launched|(?:is|are|went|now) live|live now|published|turned (?:back )?on|activated|running now|back (?:on|live|running)|lanzad[ao]s?|relanzad[ao]s?|activad[ao]s?|activ[ao]s|encendid[ao]s?|publicad[ao]s?|en vivo|corriendo|ya corr(?:e|en))\b`, "i"),
