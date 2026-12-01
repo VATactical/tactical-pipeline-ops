@@ -172,7 +172,7 @@ export default function LeadsTrackerPage() {
         <input type="checkbox" checked={pendingOnly} onChange={(event) => setPendingOnly(event.target.checked)} />
         <span>{t('Solo pendientes')}</span>
       </label>
-      <span className="lead-shown">{shown} {t('leads')}</span>
+      <span className="lead-shown">{shown} {t(shown === 1 ? 'lead' : 'leads')}</span>
       {groups.length > 0 && <button type="button" className="text-button lead-collapse" onClick={() => setCollapsed(allCollapsed ? {} : Object.fromEntries(groups.map((group) => [group.id, true])))}>
         {allCollapsed ? t('Expandir todo') : t('Contraer todo')}
       </button>}
@@ -188,7 +188,7 @@ export default function LeadsTrackerPage() {
             <span className="lead-chevron" aria-hidden="true">›</span>
             <span className="lead-group-code" data-no-translate>{group.code}</span>
             <span className="lead-group-name" data-no-translate>{group.name}</span>
-            <span className="lead-group-total">{group.total} {t('leads')}</span>
+            <span className="lead-group-total">{group.total} {t(group.total === 1 ? 'lead' : 'leads')}</span>
           </button>
           <Counts row={group} t={t} />
           <span className="lead-group-bar" aria-hidden="true">
