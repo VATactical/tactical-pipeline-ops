@@ -12,7 +12,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.116.0";
 //     lead's name/phone) or contacted (a person replied in the lead's thread). { "backfill_days": 30 } loads
 //     older leads without posting anything. GHL leads whose notice never reached Slack are added too
 //     (channel_id "ghl", message_ts = GHL contact id).
-// Both go to the lead's thread and also to the channel (reply_broadcast), mentioning the CSM team
+// Both go only to the lead's thread (no copy in the channel), mentioning the CSM team
 // (onboarding/CSM department in TP OPS) so someone is notified: there is no single owner per client.
 //  4. Appointment booked (LeadConnector notice): replies with a ready-to-send message for the client with the
 //     appointment details and "confirm the visit the day before" (once per notice, only fresh notices).
@@ -299,7 +299,7 @@ async function run(admin: Admin, backfillDays = 0) {
       }
       const title = spanish ? ":calendar: *Cita agendada* · mensaje sugerido para el cliente (cópialo y envíalo por WhatsApp o texto):" : ":calendar: *Appointment booked* · suggested message for the client (copy and send by WhatsApp or text):";
       const note = dataNote(filledFromGhl, missing, spanish);
-      await slack("chat.postMessage", { channel, thread_ts: notice.ts, reply_broadcast: "true", text: `${draftBlock(`${mention} ${title}`.trim(), appointmentDraft(owner, appointment, spanish))}${note ? `\n${note}` : ""}`, unfurl_links: "false" });
+      await slack("chat.postMessage", { channel, thread_ts: notice.ts, text: `${draftBlock(`${mention} ${title}`.trim(), appointmentDraft(owner, appointment, spanish))}${note ? `\n${note}` : ""}`, unfurl_links: "false" });
       result.appointmentDrafts += 1;
     }
 
@@ -352,7 +352,7 @@ async function run(admin: Admin, backfillDays = 0) {
         if (draft) {
           const title = spanish ? ":speech_balloon: *Mensaje sugerido para el cliente* (cópialo y envíalo por WhatsApp o texto):" : ":speech_balloon: *Suggested message for the client* (copy and send by WhatsApp or text):";
           const note = dataNote(leadFilled, leadMissing, spanish);
-          await slack("chat.postMessage", { channel, thread_ts: message.ts, reply_broadcast: "true", text: `${draftBlock(`${mention} ${title}`.trim(), newLeadDraft(owner, lead, spanish))}${note ? `\n${note}` : ""}`, unfurl_links: "false" });
+          await slack("chat.postMessage", { channel, thread_ts: message.ts, text: `${draftBlock(`${mention} ${title}`.trim(), newLeadDraft(owner, lead, spanish))}${note ? `\n${note}` : ""}`, unfurl_links: "false" });
           result.drafts += 1;
         }
       }
@@ -383,7 +383,7 @@ async function run(admin: Admin, backfillDays = 0) {
       if (ghlTracked.has(client.id)) continue;
       if (hour < 8 || hour >= 20) continue; // follow-ups wait for 8 AM–8 PM EST
       const title = spanish ? ":hourglass: *Sin cita después de 2 horas* · mensaje sugerido para el cliente:" : ":hourglass: *No appointment after 2 hours* · suggested follow-up for the client:";
-      await slack("chat.postMessage", { channel, thread_ts: message.ts, reply_broadcast: "true", text: draftBlock(`${mention} ${title}`.trim(), followUpDraft(owner || "", String(client.business_name || ""), lead, estClock(message.ts), spanish)), unfurl_links: "false" });
+      await slack("chat.postMessage", { channel, thread_ts: message.ts, text: draftBlock(`${mention} ${title}`.trim(), followUpDraft(owner || "", String(client.business_name || ""), lead, estClock(message.ts), spanish)), unfurl_links: "false" });
       await admin.from("lead_coach").update({ followed_up_at: new Date().toISOString() }).eq("channel_id", channel).eq("message_ts", message.ts);
       result.followUps += 1;
     }
