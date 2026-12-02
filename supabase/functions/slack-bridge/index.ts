@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.116.0";
-import { type DossierField, extractDossierValues, hasRealValue, ONLY_WHEN_EMPTY, sameValue } from "./extract.ts";
+import { type DossierField, extractDossierValues, hasRealValue, META_TOKEN, ONLY_WHEN_EMPTY, plainText, redactTokens, sameValue } from "./extract.ts";
 import { eodPlainText, reportDay } from "./eod.ts";
 import { detectSignals } from "./signals.ts";
 
@@ -12,7 +12,10 @@ import { detectSignals } from "./signals.ts";
 // task "scan": reads new messages written by people in each client's Slack channel and saves dossier
 //   values it recognises (pixel, ad account, landing page, budget, radius, address, links...) as
 //   suggestions in public.client_dossier_suggestions. Nothing in the dossier changes until someone
-//   applies the suggestion in TOPS. It also reads status signals (campaign launched / paused, payment
+//   applies the suggestion in TOPS, except Meta IDs (dataset/pixel, ad account, business portfolio): those fill the
+//   dossier right away when the field is empty, and TOPS confirms it in the thread. A Meta access token (dataset /
+//   Conversions API, "EAA…") posted by a team member goes into the protected vault and the thread asks to delete the
+//   Slack message; tokens are never kept in plain text (excerpts hide them). It also reads status signals (campaign launched / paused, payment
 //   problem / fixed, client problem, client churned) and saves them in public.client_status_signals for someone
 //   to confirm. A "churned" written by someone who may archive clients archives the client right away, and an
 //   "ads live" written by a team member sets ADS LIVE and replies in the thread (DB triggers).
@@ -25,6 +28,10 @@ import { detectSignals } from "./signals.ts";
 const SLACK_API = "https://slack.com/api";
 const WORKSPACE_URL = Deno.env.get("SLACK_WORKSPACE_URL") || "https://tacticalpipel-cck5989.slack.com";
 const FIRST_SCAN_DAYS = 7;
+// Dossier fields filled straight from Slack when empty (unambiguous IDs), with their name for the thread confirmation.
+const AUTO_FILL: Partial<Record<DossierField, string>> = {
+  meta_pixel_id: "Dataset (pixel) ID", meta_ad_account_id: "Ad account ID", meta_business_portfolio_id: "Business portfolio ID",
+};
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-tp-ops-key",
@@ -133,6 +140,8 @@ async function scanChannels(admin: Admin, token: string) {
   let messagesRead = 0;
   let created = 0;
   let signalsCreated = 0;
+  let autoFilled = 0;
+  let tokensStored = 0;
   const errors: string[] = [];
   for (const client of (clients || []) as Record<string, unknown>[]) {
     const channel = String(client.slack_channel_link || "").match(/C[A-Z0-9]{8,}/)?.[0];
@@ -169,12 +178,22 @@ async function scanChannels(admin: Admin, token: string) {
 
     const rows: Record<string, unknown>[] = [];
     const signalRows: Record<string, unknown>[] = [];
+    const replies: { ts: string; text: string }[] = [];
     const live = client.status === "ADS LIVE" || client.status === "CRUISE CONTROL";
     const launched = live || client.status === "ADS PAUSED";
     const pausedForPayment = client.status === "ADS PAUSED" && /payment|pago/i.test(String(client.ads_pause_reason || ""));
     for (const message of messages) {
       // People only: no bots (Viktor, LeadConnector, TOPS itself) and no join/leave notices.
       if (message.bot_id || !message.user || (message.subtype && !["thread_broadcast", "file_share"].includes(message.subtype))) continue;
+      // Meta access token (dataset / Conversions API): into the protected vault, then ask to delete it from Slack.
+      for (const metaToken of new Set(plainText(message.text || "").match(META_TOKEN) || [])) {
+        const { data: stored, error: tokenError } = await admin.rpc("store_client_meta_token_from_slack", { p_client_id: client.id, p_token: metaToken, p_slack_user: message.user });
+        if (tokenError) { errors.push(`${client.code} token: ${tokenError.message}`); continue; }
+        if (stored === "stored") {
+          tokensStored += 1;
+          replies.push({ ts: message.ts, text: ":closed_lock_with_key: I saved this Meta access token (dataset / Conversions API) in the TP OPS credential vault for this client. For security, please *delete this message* from Slack: tokens should not stay in the channel." });
+        }
+      }
       for (const signal of detectSignals(message.text || "")) {
         // Skip what TP OPS already shows: a launch for a live client, a payment problem already recorded.
         if ((signal === "ads_live" || signal === "payment_fixed") && live) continue;
@@ -184,7 +203,7 @@ async function scanChannels(admin: Admin, token: string) {
         if ((signal === "payment_error" || signal === "ads_paused") && !launched) continue;
         signalRows.push({
           client_id: client.id, signal, slack_user_id: message.user, slack_user_name: await nameOf(message), message_ts: message.ts,
-          excerpt: (message.text || "").replace(/<(https?:\/\/[^|>]+)\|[^>]*>/g, "$1").replace(/<(https?:\/\/[^>]+)>/g, "$1").slice(0, 600),
+          excerpt: redactTokens(message.text || "").replace(/<(https?:\/\/[^|>]+)\|[^>]*>/g, "$1").replace(/<(https?:\/\/[^>]+)>/g, "$1").slice(0, 600),
           source_url: `${WORKSPACE_URL}/archives/${channel}/p${message.ts.replace(".", "")}`,
           created_at: new Date(Number(message.ts) * 1000).toISOString(),
         });
@@ -200,7 +219,7 @@ async function scanChannels(admin: Admin, token: string) {
         rows.push({
           client_id: client.id, field: item.field, suggested_value: item.value,
           current_value: hasRealValue(item.field, current) ? String(current ?? "") : "",
-          excerpt: (message.text || "").replace(/<(https?:\/\/[^|>]+)\|[^>]*>/g, "$1").replace(/<(https?:\/\/[^>]+)>/g, "$1").slice(0, 600),
+          excerpt: redactTokens(message.text || "").replace(/<(https?:\/\/[^|>]+)\|[^>]*>/g, "$1").replace(/<(https?:\/\/[^>]+)>/g, "$1").slice(0, 600),
           slack_user_id: message.user, slack_user_name: await nameOf(message),
           source_url: `${WORKSPACE_URL}/archives/${channel}/p${message.ts.replace(".", "")}`, message_ts: message.ts,
           created_at: new Date(Number(message.ts) * 1000).toISOString(),
@@ -216,11 +235,22 @@ async function scanChannels(admin: Admin, token: string) {
       const { error } = await admin.from("client_dossier_suggestions").upsert(rows, { onConflict: "client_id,field,suggested_value", ignoreDuplicates: true });
       if (error) { errors.push(`${client.code}: ${error.message}`); continue; }
       created += rows.length;
+      // Unambiguous Meta IDs fill the dossier when the field is empty; the rest stay suggestions.
+      for (const row of rows) {
+        const field = row.field as DossierField;
+        if (!AUTO_FILL[field] || row.current_value) continue;
+        const { data: filled } = await admin.rpc("autofill_dossier_field_from_slack", { p_client_id: client.id, p_field: field, p_value: row.suggested_value });
+        if (!filled) continue;
+        autoFilled += 1;
+        client[field] = row.suggested_value;
+        replies.push({ ts: String(row.message_ts), text: `:inbox_tray: Added to the TP OPS dossier: *${AUTO_FILL[field]}* \`${row.suggested_value}\`.` });
+      }
     }
+    for (const reply of replies) await slack(token, "chat.postMessage", { channel, thread_ts: reply.ts, text: reply.text, unfurl_links: "false" });
     const newest = messages.length ? messages[messages.length - 1].ts : oldest;
     await admin.from("slack_channel_scan_state").upsert({ channel_id: channel, last_ts: newest, last_error: "", updated_at: new Date().toISOString() });
   }
-  return { channels, messagesRead, suggestions: created, signals: signalsCreated, errors };
+  return { channels, messagesRead, suggestions: created, autoFilled, tokensStored, signals: signalsCreated, errors };
 }
 
 const EOD_CHANNEL = Deno.env.get("SLACK_EOD_CHANNEL") || "C0C0ZK4HYFK";

@@ -27,7 +27,7 @@ function hostOf(url: string) {
 
 // Long numbers are Meta IDs; the nearest keyword before/after the number says which one.
 const ID_KEYWORDS: [DossierField, RegExp][] = [
-  ["meta_pixel_id", /pixel|dataset/i],
+  ["meta_pixel_id", /pixel|data\s*set|conjunto\s*de\s*datos/i],
   ["meta_ad_account_id", /ad\s*account|ads\s*account|act_|ad\s*acc\b|cuenta\s*publicitaria/i],
   ["meta_business_portfolio_id", /business\s*(portfolio|manager|id)|portfolio|\bBM\b|\bBP\b/i],
 ];
@@ -54,8 +54,12 @@ function idField(text: string, index: number, length: number): DossierField | nu
   return best?.field ?? null;
 }
 
+// Meta access tokens ("EAA…") are handled apart (protected vault) and never become a dossier value.
+export const META_TOKEN = /\bEAA[A-Za-z0-9]{40,}\b/g;
+export const redactTokens = (text: string) => text.replace(META_TOKEN, "[token hidden]");
+
 export function extractDossierValues(raw: string): Found[] {
-  const text = plainText(raw);
+  const text = plainText(raw).replace(META_TOKEN, " ");
   const found: Found[] = [];
   const add = (field: DossierField, value: string) => {
     const clean = value.trim();
