@@ -29,8 +29,10 @@ const SLACK_API = "https://slack.com/api";
 const WORKSPACE_URL = Deno.env.get("SLACK_WORKSPACE_URL") || "https://tacticalpipel-cck5989.slack.com";
 const FIRST_SCAN_DAYS = 7;
 // Dossier fields filled straight from Slack when empty (unambiguous IDs), with their name for the thread confirmation.
-const AUTO_FILL: Partial<Record<DossierField, string>> = {
-  meta_pixel_id: "Dataset (pixel) ID", meta_ad_account_id: "Ad account ID", meta_business_portfolio_id: "Business portfolio ID",
+const AUTO_FILL: Partial<Record<DossierField, { en: string; es: string }>> = {
+  meta_pixel_id: { en: "Dataset (pixel) ID", es: "ID del conjunto de datos (pixel)" },
+  meta_ad_account_id: { en: "Ad account ID", es: "ID de la cuenta publicitaria" },
+  meta_business_portfolio_id: { en: "Business portfolio ID", es: "ID del Business Portfolio" },
 };
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -178,7 +180,8 @@ async function scanChannels(admin: Admin, token: string) {
 
     const rows: Record<string, unknown>[] = [];
     const signalRows: Record<string, unknown>[] = [];
-    const replies: { ts: string; text: string }[] = [];
+    // Thread replies, in the Slack language of whoever wrote the message (profiles.slack_language).
+    const replies: { ts: string; user: string; en: string; es: string }[] = [];
     const live = client.status === "ADS LIVE" || client.status === "CRUISE CONTROL";
     const launched = live || client.status === "ADS PAUSED";
     const pausedForPayment = client.status === "ADS PAUSED" && /payment|pago/i.test(String(client.ads_pause_reason || ""));
@@ -191,7 +194,11 @@ async function scanChannels(admin: Admin, token: string) {
         if (tokenError) { errors.push(`${client.code} token: ${tokenError.message}`); continue; }
         if (stored === "stored") {
           tokensStored += 1;
-          replies.push({ ts: message.ts, text: ":closed_lock_with_key: I saved this Meta access token (dataset / Conversions API) in the TP OPS credential vault for this client. For security, please *delete this message* from Slack: tokens should not stay in the channel." });
+          replies.push({
+            ts: message.ts, user: message.user,
+            en: ":closed_lock_with_key: I saved this Meta access token (dataset / Conversions API) in the TP OPS credential vault for this client. For security, please *delete this message* from Slack: tokens should not stay in the channel.",
+            es: ":closed_lock_with_key: Guardé este token de acceso de Meta (conjunto de datos / API de conversiones) en la bóveda de credenciales de TP OPS de este cliente. Por seguridad, *borra este mensaje* de Slack: los tokens no deben quedar en el canal.",
+          });
         }
       }
       for (const signal of detectSignals(message.text || "")) {
@@ -243,10 +250,17 @@ async function scanChannels(admin: Admin, token: string) {
         if (!filled) continue;
         autoFilled += 1;
         client[field] = row.suggested_value;
-        replies.push({ ts: String(row.message_ts), text: `:inbox_tray: Added to the TP OPS dossier: *${AUTO_FILL[field]}* \`${row.suggested_value}\`.` });
+        replies.push({
+          ts: String(row.message_ts), user: String(row.slack_user_id || ""),
+          en: `:inbox_tray: Added to the TP OPS dossier: *${AUTO_FILL[field]!.en}* \`${row.suggested_value}\`.`,
+          es: `:inbox_tray: Lo guardé en el dossier de TP OPS: *${AUTO_FILL[field]!.es}* \`${row.suggested_value}\`.`,
+        });
       }
     }
-    for (const reply of replies) await slack(token, "chat.postMessage", { channel, thread_ts: reply.ts, text: reply.text, unfurl_links: "false" });
+    for (const reply of replies) {
+      const { data: language } = await admin.rpc("slack_language_of", { p_slack_user: reply.user });
+      await slack(token, "chat.postMessage", { channel, thread_ts: reply.ts, text: language === "es" ? reply.es : reply.en, unfurl_links: "false" });
+    }
     const newest = messages.length ? messages[messages.length - 1].ts : oldest;
     await admin.from("slack_channel_scan_state").upsert({ channel_id: channel, last_ts: newest, last_error: "", updated_at: new Date().toISOString() });
   }

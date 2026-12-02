@@ -21,7 +21,9 @@ import { createClient } from "npm:@supabase/supabase-js@2.116.0";
 // created at the same time / calendar appointment booked at the same time). Whatever is still missing is
 // pointed out to the team, and an appointment notice with no data and no appointment in GHL gets no client
 // message, only a warning (it is usually a misfire of the GHL automation).
-// Language: Spanish unless the dossier's onboarding call language says English (most clients speak Spanish).
+// Language: the message for the client is in Spanish unless the dossier's onboarding call language says English
+// (most clients speak Spanish); the notes for the team follow each person's Slack language (profiles.slack_language:
+// Spanish only when everyone mentioned reads Spanish). An empty appointment notice mentions Direction and the media buyer.
 // Test leads from team members are skipped. Runs every 5 minutes (x-tp-ops-key, 'slack_ticket_sync').
 
 const corsHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-tp-ops-key" };
@@ -239,8 +241,15 @@ async function run(admin: Admin, backfillDays = 0) {
   const hour = estHour();
   const me = await slack("auth.test", {});
   OWN_BOT = String(me.bot_id || "");
-  const { data: csm } = await admin.rpc("onboarding_team_slack_mentions");
-  const mention = String(csm || "").trim();
+  const teamOf = async (departments: string[]) => {
+    const { data } = await admin.rpc("team_slack_mentions", { p_departments: departments });
+    const row = (data || {}) as { mentions?: string; language?: string };
+    return { mention: String(row.mentions || "").trim(), es: row.language === "es" };
+  };
+  const csm = await teamOf(["onboarding_csm"]); // suggested messages for the client
+  const alertTeam = await teamOf(["direction", "media_buying_meta"]); // automation problems (empty appointment notice)
+  const mention = csm.mention;
+  const teamEs = csm.es;
 
   for (const client of clients || []) {
     const channel = String(client.slack_channel_link || "").match(/C[A-Z0-9]{8,}/)?.[0];
@@ -277,7 +286,7 @@ async function run(admin: Admin, backfillDays = 0) {
           appointment.address ||= str(event.address) || (contact ? addressOf(contact) : "");
         }
       }
-      const labels: Record<keyof Appointment, string> = spanish
+      const labels: Record<keyof Appointment, string> = teamEs
         ? { name: "nombre", phone: "teléfono", when: "fecha y hora", address: "dirección" }
         : { name: "name", phone: "phone", when: "date & time", address: "address" };
       const fields = Object.keys(labels) as (keyof Appointment)[];
@@ -290,15 +299,15 @@ async function run(admin: Admin, backfillDays = 0) {
       if (error) { result.errors.push(`${client.code}: ${error.message}`); continue; }
       if (!appointment.name && !appointment.phone && !appointment.when && !inGhl) {
         // Empty notice and no appointment in GHL: usually a misfire of the automation. Warn the team, nothing for the client.
-        const warning = spanish
+        const warning = alertTeam.es
           ? `:warning: Este aviso de cita llegó vacío y no encontré ninguna cita nueva en el calendario de GHL. Puede ser un disparo en falso de la automatización: revisen el workflow de LeadConnector antes de avisarle al cliente.`
           : `:warning: This appointment notice came in empty and there is no new appointment in the GHL calendar. It may be a misfire of the automation: check the LeadConnector workflow before telling the client.`;
-        await slack("chat.postMessage", { channel, thread_ts: notice.ts, text: `${mention} ${warning}`.trim(), unfurl_links: "false" });
+        await slack("chat.postMessage", { channel, thread_ts: notice.ts, text: `${alertTeam.mention} ${warning}`.trim(), unfurl_links: "false" });
         result.appointmentDrafts += 1;
         continue;
       }
-      const title = spanish ? ":calendar: *Cita agendada* · mensaje sugerido para el cliente (cópialo y envíalo por WhatsApp o texto):" : ":calendar: *Appointment booked* · suggested message for the client (copy and send by WhatsApp or text):";
-      const note = dataNote(filledFromGhl, missing, spanish);
+      const title = teamEs ? ":calendar: *Cita agendada* · mensaje sugerido para el cliente (cópialo y envíalo por WhatsApp o texto):" : ":calendar: *Appointment booked* · suggested message for the client (copy and send by WhatsApp or text):";
+      const note = dataNote(filledFromGhl, missing, teamEs);
       await slack("chat.postMessage", { channel, thread_ts: notice.ts, text: `${draftBlock(`${mention} ${title}`.trim(), appointmentDraft(owner, appointment, spanish))}${note ? `\n${note}` : ""}`, unfurl_links: "false" });
       result.appointmentDrafts += 1;
     }
@@ -330,7 +339,7 @@ async function run(admin: Admin, backfillDays = 0) {
             lead.address ||= addressOf(contact);
           }
         }
-        const leadLabels = spanish
+        const leadLabels = teamEs
           ? { name: "nombre", phone: "teléfono", email: "correo", address: "dirección" }
           : { name: "name", phone: "phone", email: "email", address: "address" };
         const leadFilled = (Object.keys(leadLabels) as (keyof typeof leadLabels)[]).filter((key) => !before[key] && lead[key]).map((key) => leadLabels[key]);
@@ -350,8 +359,8 @@ async function run(admin: Admin, backfillDays = 0) {
         state = { ...row, contacted_at: null, appointment_at: null } as typeof state;
         if (isTeam) { result.skipped += 1; continue; }
         if (draft) {
-          const title = spanish ? ":speech_balloon: *Mensaje sugerido para el cliente* (cópialo y envíalo por WhatsApp o texto):" : ":speech_balloon: *Suggested message for the client* (copy and send by WhatsApp or text):";
-          const note = dataNote(leadFilled, leadMissing, spanish);
+          const title = teamEs ? ":speech_balloon: *Mensaje sugerido para el cliente* (cópialo y envíalo por WhatsApp o texto):" : ":speech_balloon: *Suggested message for the client* (copy and send by WhatsApp or text):";
+          const note = dataNote(leadFilled, leadMissing, teamEs);
           await slack("chat.postMessage", { channel, thread_ts: message.ts, text: `${draftBlock(`${mention} ${title}`.trim(), newLeadDraft(owner, lead, spanish))}${note ? `\n${note}` : ""}`, unfurl_links: "false" });
           result.drafts += 1;
         }
@@ -382,7 +391,7 @@ async function run(admin: Admin, backfillDays = 0) {
       if (backfillDays || state.followed_up_at || state.contacted_at || ageMinutes < 120 || ageMinutes > 36 * 60) continue;
       if (ghlTracked.has(client.id)) continue;
       if (hour < 8 || hour >= 20) continue; // follow-ups wait for 8 AM–8 PM EST
-      const title = spanish ? ":hourglass: *Sin cita después de 2 horas* · mensaje sugerido para el cliente:" : ":hourglass: *No appointment after 2 hours* · suggested follow-up for the client:";
+      const title = teamEs ? ":hourglass: *Sin cita después de 2 horas* · mensaje sugerido para el cliente:" : ":hourglass: *No appointment after 2 hours* · suggested follow-up for the client:";
       await slack("chat.postMessage", { channel, thread_ts: message.ts, text: draftBlock(`${mention} ${title}`.trim(), followUpDraft(owner || "", String(client.business_name || ""), lead, estClock(message.ts), spanish)), unfurl_links: "false" });
       await admin.from("lead_coach").update({ followed_up_at: new Date().toISOString() }).eq("channel_id", channel).eq("message_ts", message.ts);
       result.followUps += 1;
