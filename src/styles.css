@@ -3868,3 +3868,22 @@ a.lead-source { color: var(--tp-accent); border-color: #cfe3f5; background: var(
 .na-field input[type="text"] { flex: 1; min-width: 0; }
 .na-field label { display: inline-flex; align-items: center; gap: .3rem; white-space: nowrap; font-size: .82rem; font-weight: 700; }
 html[data-theme='light'] .integration-chip.na, .integration-chip.na { color: var(--tp-text-faint); background: var(--tp-surface-muted); border-color: var(--tp-border); }
+
+/* Client checklist as a floating window: stays open over any tab (e.g. while filling the dossier). */
+.client-dossier-page[data-checklist-floating="true"] .client-tab-section.tab-checklist { display: contents; }
+.client-dossier-page[data-checklist-floating="true"]:not([data-client-tab="checklist"]) .client-tab-section.tab-checklist > :not(.client-checklist) { display: none; }
+.client-checklist.floating { position: fixed; z-index: 80; top: 96px; right: 24px; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 120px); overflow: auto; margin: 0; padding-top: 0; border: 1px solid var(--tp-border-strong); box-shadow: 0 18px 50px rgba(15, 28, 46, .22); overscroll-behavior: contain; }
+.client-checklist.floating > .section-heading { position: sticky; top: 0; z-index: 2; margin: 0 -1px .5rem; padding: .85rem 0 .6rem; background: var(--tp-surface); border-bottom: 1px solid var(--tp-border); cursor: move; user-select: none; touch-action: none; }
+.client-checklist.floating > .section-heading h3 { font-size: 1rem; }
+.client-checklist.floating.minimized { max-height: none; overflow: visible; }
+.client-checklist.floating.minimized > :not(.section-heading) { display: none; }
+.client-checklist.floating.minimized > .section-heading { margin-bottom: 0; border-bottom: 0; }
+.checklist-float-actions { display: inline-flex; gap: .3rem; margin-left: .4rem; }
+.checklist-float-actions .icon-button { display: inline-grid; place-items: center; width: 1.9rem; height: 1.9rem; padding: 0; border: 1px solid var(--tp-border); border-radius: 8px; background: var(--tp-surface); color: var(--tp-text-muted); font-size: .9rem; font-weight: 800; cursor: pointer; }
+.checklist-float-actions .icon-button:hover { border-color: var(--tp-border-strong); color: var(--tp-text); }
+.checklist-float-launch { margin-left: auto; align-self: center; padding: .35rem .7rem; border: 1px dashed var(--tp-border-strong); border-radius: 999px; background: transparent; color: var(--tp-text-muted); font-size: .8rem; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.checklist-float-launch:hover { border-style: solid; color: var(--tp-accent); border-color: var(--tp-accent); }
+@media (max-width: 760px) {
+  .client-checklist.floating { left: 8px !important; right: 8px; top: auto !important; bottom: 8px; width: auto; max-height: 60vh; }
+  .checklist-float-launch { display: none; }
+}
