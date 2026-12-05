@@ -125,6 +125,10 @@ export default function ClientDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [data, setData] = useState(null)
   const [showPinnedClient, setShowPinnedClient] = useState(false)
+  // Checklist as a floating window, so it stays open while filling the dossier (remembered per browser).
+  const [checklistFloating, setChecklistFloating] = useState(() => { try { return localStorage.getItem('tpops.checklistFloating') === '1' } catch { return false } })
+  const [checklistMinimized, setChecklistMinimized] = useState(false)
+  const [floatPos, setFloatPos] = useState(null)
   const clientHeaderRef = useRef(null)
   // True while a dossier section has unsaved edits; read by the browser's leave-page warning.
   const unsavedRef = useRef(false)
@@ -293,6 +297,25 @@ export default function ClientDetailPage() {
         ? t('Ese código ya está asignado a otro cliente.')
         : t(saveError.message))
     } finally { setSaving(false) }
+  }
+  const setFloating = (value) => {
+    setChecklistFloating(value)
+    setChecklistMinimized(false)
+    try { localStorage.setItem('tpops.checklistFloating', value ? '1' : '0') } catch { /* storage unavailable */ }
+  }
+  // Drag the floating checklist by its header (buttons inside the header still work).
+  const startFloatDrag = (event) => {
+    if (!checklistFloating || event.button !== 0 || event.target.closest('button, a, input')) return
+    const rect = event.currentTarget.closest('.client-checklist').getBoundingClientRect()
+    const dx = event.clientX - rect.left
+    const dy = event.clientY - rect.top
+    const move = (moveEvent) => setFloatPos({
+      x: Math.max(8, Math.min(window.innerWidth - 160, moveEvent.clientX - dx)),
+      y: Math.max(8, Math.min(window.innerHeight - 60, moveEvent.clientY - dy)),
+    })
+    const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop) }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
   }
   // Checking a step that needs a screenshot opens the upload box right away (it is not blocked).
   const toggleStep = async (step) => {
@@ -509,7 +532,7 @@ export default function ClientDetailPage() {
     window.setTimeout(() => setHighlightedSection((current) => current === matchIndex ? null : current), 2200)
   }
 
-  return <div className="page-stack client-dossier-page" data-client-tab={activeTab}>
+  return <div className="page-stack client-dossier-page" data-client-tab={activeTab} data-checklist-floating={checklistFloating ? 'true' : undefined}>
     <header ref={clientHeaderRef} className="page-header client-detail-header"><div><p className="eyebrow">{client.code} · {client.archived ? t('Cliente archivado') : t('Cliente activo')} {canEdit && <button className="text-button compact-button" type="button" onClick={() => { setCodeDraft(client.code); setCodeEditing(true); setError(''); setMessage('') }}>{t('Editar código')}</button>}</p><h2>{client.business_name}</h2><p className="muted">{t(client.phase)}</p></div><div className="header-actions dossier-actions"><span className={`lifecycle large-pill ${client.archived ? 'archived' : client.status.toLowerCase().replaceAll(' ', '-')}`}>{client.archived ? t('ARCHIVADO') : t(client.status)}</span>{canManageArchive && !client.archived && <button className="secondary-button archive-client-button" type="button" disabled={saving} onClick={() => { setArchiveOpen(true); setError(''); setMessage('') }}>{t('Archivar cliente')}</button>}{canManageArchive && client.archived && <button className="primary-button compact-button" type="button" disabled={saving} onClick={restoreClient}>{saving ? 'Restaurando…' : t('Restaurar cliente')}</button>}{canEdit && ['ADS LIVE', 'CRUISE CONTROL'].includes(client.status) && <button className="danger-button" type="button" disabled={saving} onClick={() => { setPauseOpen(true); setError(''); setMessage(''); if (activeTab !== 'ads') selectTab('ads') }}>{t('Pausar ADS')}</button>}{canEdit && client.status === 'ADS PAUSED' && <button className="primary-button compact-button" type="button" disabled={saving} onClick={resumeAds}>{saving ? 'Reactivando…' : 'Reactivar ADS'}</button>}{slackChannelUrl && <a className="secondary-button slack-channel-button" href={slackChannelUrl} target="_blank" rel="noreferrer">{t('Abrir Slack')} ↗</a>}{driveFolderUrl && <a className="secondary-button drive-folder-button" href={driveFolderUrl} target="_blank" rel="noreferrer">{t('Abrir Drive')} ↗</a>}<button className="secondary-button" type="button" onClick={copyForGoogleDocs}>{t('Copiar para Google Docs')}</button><button className="secondary-button" type="button" onClick={downloadPdf}>{t('Descargar WWWW PDF')}</button>{client.google_docs_url && <a className="secondary-button" href={client.google_docs_url} target="_blank" rel="noreferrer">{t('Abrir Google Docs')} ↗</a>}{canEdit && <button className="secondary-button" type="button" disabled={!client.google_docs_url} onClick={markDocsUpdated}>{t('Marcar como actualizado')}</button>}</div></header>
     {showPinnedClient && <div className="client-name-pin" aria-label={client.business_name}><span className="client-name-pin-code">{client.code}</span><strong>{client.business_name}</strong><span className="client-name-pin-phase">{t(client.phase)}</span><span className={`lifecycle client-name-pin-status ${client.archived ? 'archived' : client.status.toLowerCase().replaceAll(' ', '-')}`}>{client.archived ? t('ARCHIVADO') : t(client.status)}</span></div>}
     <div className="client-sticky-shell">
@@ -520,7 +543,7 @@ export default function ClientDetailPage() {
         <span>{t(label)}</span>
         {count > 0 && <span className="tab-count">{count > 99 ? '99+' : count}</span>}
       </button>
-    })}</nav>
+    })}{!checklistFloating && <button type="button" className="checklist-float-launch" onClick={() => setFloating(true)} title={t('Abrir el checklist en una ventana flotante')}>⧉ {t('Checklist flotante')}</button>}</nav>
     <form className="dossier-search compact-sticky-search client-tab-section tab-dossier" role="search" onSubmit={searchDossier}><label htmlFor="dossier-search-input">Buscar en este dossier</label><div><input id="dossier-search-input" type="search" value={dossierSearch} onChange={(event) => setDossierSearch(event.target.value)} placeholder="Ej. EIN, presupuesto, pixel, dominio…" /><button className="secondary-button" type="submit">Buscar</button></div></form>
     </div>
     {codeEditing && <form className="content-card client-code-editor" onSubmit={saveClientCode}>
@@ -569,7 +592,10 @@ export default function ClientDetailPage() {
     <div className="client-tab-section tab-dossier"><ClientOpsPanel client={client} directory={directory} canEdit={canEdit} onRefresh={refresh} /></div>
 
     <div className="client-tab-section tab-checklist client-workflow-groups">
-      <section className="content-card client-checklist"><div className="section-heading"><div><p className="eyebrow">{t('Checklist de lanzamiento')}</p><h3>{workflowDone} {t('de')} {workflowSteps.length} {t('completadas')}</h3><p className="muted">{currentPhase ? `${t('Fase actual')}: ${t(checklistPhases.find(([key]) => key === currentPhase)?.[1] || '')}` : t('Checklist completo')}</p></div><button className="text-button" type="button" onClick={() => setShowAllWorkflowSteps((value) => !value)}>{showAllWorkflowSteps ? t('Ver solo la fase actual') : t('Ver checklist completo')}</button></div>
+      <section className={`content-card client-checklist ${checklistFloating ? 'floating' : ''} ${checklistFloating && checklistMinimized ? 'minimized' : ''}`} style={checklistFloating && floatPos ? { left: floatPos.x, top: floatPos.y, right: 'auto' } : undefined}><div className="section-heading" onPointerDown={startFloatDrag}><div><p className="eyebrow">{t('Checklist de lanzamiento')}</p><h3>{workflowDone} {t('de')} {workflowSteps.length} {t('completadas')}</h3><p className="muted">{currentPhase ? `${t('Fase actual')}: ${t(checklistPhases.find(([key]) => key === currentPhase)?.[1] || '')}` : t('Checklist completo')}</p></div><button className="text-button" type="button" onClick={() => setShowAllWorkflowSteps((value) => !value)}>{showAllWorkflowSteps ? t('Ver solo la fase actual') : t('Ver checklist completo')}</button><div className="checklist-float-actions">
+          {checklistFloating && <button type="button" className="icon-button" onClick={() => setChecklistMinimized((value) => !value)} title={checklistMinimized ? t('Expandir') : t('Minimizar')} aria-label={checklistMinimized ? t('Expandir') : t('Minimizar')}>{checklistMinimized ? '▢' : '–'}</button>}
+          <button type="button" className="icon-button" onClick={() => { setFloating(!checklistFloating); setFloatPos(null) }} title={checklistFloating ? t('Cerrar la ventana flotante') : t('Abrir el checklist en una ventana flotante')} aria-label={checklistFloating ? t('Cerrar la ventana flotante') : t('Abrir el checklist en una ventana flotante')}>{checklistFloating ? '✕' : '⧉'}</button>
+        </div></div>
         {(() => {
           const missing = workflowSteps.filter((step) => step.completed && step.evidence === 'required' && !String(step.notes || '').startsWith('No aplica') && !stepEvidence.some((item) => item.step_id === step.id))
           return missing.length > 0 && <div className="checklist-evidence-hint">📷 {missing.length === 1 ? t('1 paso marcado espera su captura:') : t(`${missing.length} pasos marcados esperan su captura:`)} <span data-no-translate>{missing.map((step) => String(step.sort_order).padStart(2, '0')).join(', ')}</span></div>
