@@ -70,6 +70,8 @@ async function ghl(target: Target, path: string, version: string, init: RequestI
     return await response.json() as Row;
   } catch { return null; }
 }
+// run() has a local `ghl` (follow-up rows); the new lead watcher gets the request function under this name.
+const ghlRequest = ghl;
 const str = (value: unknown) => String(value ?? "").trim();
 const fullName = (contact: Row) => [str(contact.firstName), str(contact.lastName)].filter(Boolean).join(" ") || str(contact.contactName);
 const addressOf = (contact: Row) => [str(contact.address1 ?? contact.address), str(contact.city), str(contact.state), str(contact.postalCode)].filter(Boolean).join(", ");
@@ -279,7 +281,7 @@ async function run(admin: Admin, backfillDays = 0) {
     if (watchTarget && !backfillDays) {
       try {
         const announced = await announceNewLeads({
-          admin, slack, ghl, appUrl: APP_URL, responsible, automation: direction, teamFirstNames: team, isLeadNotice, decode,
+          admin, slack, ghl: ghlRequest, appUrl: APP_URL, responsible, automation: direction, teamFirstNames: team, isLeadNotice, decode,
         }, { id: String(client.id), code: String(client.code), business_name: String(client.business_name || "") }, channel, watchTarget, messages);
         result.newLeadThreads += announced.threadReplies;
         result.newLeadAlerts += announced.channelAlerts;
