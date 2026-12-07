@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.116.0";
+import { announceNewLeads } from "./newLeads.ts";
 
 // Lead coach: helps the team talk to the client about each new lead (clients are not in Slack).
 //  1. New lead (LeadConnector notice in the client channel): replies in that notice's thread with a
@@ -25,6 +26,11 @@ import { createClient } from "npm:@supabase/supabase-js@2.116.0";
 // (most clients speak Spanish); the notes for the team follow each person's Slack language (profiles.slack_language:
 // Spanish only when everyone mentioned reads Spanish). An empty appointment notice mentions Direction and the media buyer.
 // Test leads from team members are skipped. Runs every 5 minutes (x-tp-ops-key, 'slack_ticket_sync').
+//  5. New lead watcher (newLeads.ts): every new GHL lead is announced once. If LeadConnector posted it, TP OPS
+//     replies in that thread whether the Big 5 fired; if not, TP OPS posts it in the channel mentioning
+//     the people who call leads (Onboarding/CSM + Operations/CSM).
+
+const APP_URL = Deno.env.get("TP_OPS_APP_URL") || "https://ops.tacticalpipeline.com";
 
 const corsHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-tp-ops-key" };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -64,6 +70,8 @@ async function ghl(target: Target, path: string, version: string, init: RequestI
     return await response.json() as Row;
   } catch { return null; }
 }
+// run() has a local `ghl` (follow-up rows); the new lead watcher gets the request function under this name.
+const ghlRequest = ghl;
 const str = (value: unknown) => String(value ?? "").trim();
 const fullName = (contact: Row) => [str(contact.firstName), str(contact.lastName)].filter(Boolean).join(" ") || str(contact.contactName);
 const addressOf = (contact: Row) => [str(contact.address1 ?? contact.address), str(contact.city), str(contact.state), str(contact.postalCode)].filter(Boolean).join(", ");
@@ -236,7 +244,7 @@ async function run(admin: Admin, backfillDays = 0) {
   const known = new Map((states || []).map((row) => [`${row.channel_id}|${row.message_ts}`, row]));
   // Clients whose GHL calls TP OPS already reads get the "lead not called" alert from that; no second follow-up here.
   const ghlTracked = new Set((ghl || []).map((row) => row.client_id));
-  const result = { recorded: 0, drafts: 0, appointmentDrafts: 0, followUps: 0, booked: 0, contacted: 0, skipped: 0, errors: [] as string[] };
+  const result = { recorded: 0, drafts: 0, appointmentDrafts: 0, followUps: 0, booked: 0, contacted: 0, skipped: 0, newLeadThreads: 0, newLeadAlerts: 0, errors: [] as string[] };
   const oldest = String(Math.floor(Date.now() / 1000) - lookbackHours * 3600);
   const hour = estHour();
   const me = await slack("auth.test", {});
@@ -250,6 +258,9 @@ async function run(admin: Admin, backfillDays = 0) {
   const alertTeam = await teamOf(["direction", "media_buying_meta"]); // automation problems (empty appointment notice)
   const mention = csm.mention;
   const teamEs = csm.es;
+  const responsibleRow = ((await admin.rpc("lead_responsible_mentions")).data || {}) as { mentions?: string; language?: string };
+  const responsible = { mention: String(responsibleRow.mentions || "").trim(), es: responsibleRow.language === "es" };
+  const direction = await teamOf(["direction"]); // GHL automations owner, mentioned when the Big 5 did not fire
 
   for (const client of clients || []) {
     const channel = String(client.slack_channel_link || "").match(/C[A-Z0-9]{8,}/)?.[0];
@@ -264,6 +275,20 @@ async function run(admin: Admin, backfillDays = 0) {
       if (!history.has_more || !cursor) break;
     }
     messages.sort((a, b) => Number(a.ts) - Number(b.ts));
+
+    // New lead watcher: announce every new GHL lead once and report whether the Big 5 fired.
+    const watchTarget = targets.get(String(client.id));
+    if (watchTarget && !backfillDays) {
+      try {
+        const announced = await announceNewLeads({
+          admin, slack, ghl: ghlRequest, appUrl: APP_URL, responsible, automation: direction, teamFirstNames: team, isLeadNotice, decode,
+        }, { id: String(client.id), code: String(client.code), business_name: String(client.business_name || "") }, channel, watchTarget, messages);
+        result.newLeadThreads += announced.threadReplies;
+        result.newLeadAlerts += announced.channelAlerts;
+      } catch (failure) {
+        result.errors.push(`${client.code} new leads: ${String((failure as Error).message || failure).slice(0, 200)}`);
+      }
+    }
     const spanish = !/english|ingl[eé]s/i.test(String(client.onboarding_call_language || ""));
     const owner = firstName(client.owner_name) || (spanish ? "" : "there");
 
