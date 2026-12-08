@@ -42,7 +42,7 @@ Deno.serve(async (request) => {
     if (!caller?.active || caller.role !== 'superadmin') return json({ error: 'Solo el superadmin puede administrar usuarios.' }, 403)
 
     const body = await request.json()
-    const action = ['reset_password', 'update', 'delete'].includes(body.action) ? body.action : 'create'
+    const action = ['reset_password', 'update', 'delete', 'restore'].includes(body.action) ? body.action : 'create'
     const userId = String(body.userId || '')
 
     // Removes every access a member has while keeping their EOD/payroll history.
@@ -128,6 +128,51 @@ Deno.serve(async (request) => {
     }
     if (action === 'update' && !hasDirection && userId === userData.user.id) {
       return json({ error: 'No puedes quitarte tu propio acceso de superadmin.' }, 400)
+    }
+
+    // Gives a removed member access again. Their EOD, payroll and activity history was kept on
+    // removal, so restoring only clears the removal mark, assigns the chosen functions, sets a new
+    // password (removal replaced it with a random one) and lifts the auth ban.
+    if (action === 'restore') {
+      if (!userId) return json({ error: 'Usuario requerido.' }, 400)
+      if (userId === userData.user.id) return json({ error: 'No puedes restaurar tu propia cuenta.' }, 400)
+      const password = String(body.password || '')
+      if (password.length < 10) return json({ error: 'La contraseña debe tener al menos 10 caracteres.' }, 400)
+      const { data: target, error: targetError } = await admin.from('profiles')
+        .select('id, role, full_name, active, deleted_at, deleted_by').eq('id', userId).single()
+      if (targetError || !target) return json({ error: 'Usuario no encontrado.' }, 404)
+      if (target.role === 'superadmin') return json({ error: 'No se puede restaurar a un superadmin.' }, 403)
+      if (target.active && !target.deleted_at) return json({ error: 'Este usuario ya está activo.' }, 400)
+
+      // Puts the member back exactly as removed if any later step fails.
+      const undo = async () => {
+        await admin.from('profiles').update({ active: false }).eq('id', userId)
+        await admin.from('profile_department_roles').delete().eq('profile_id', userId)
+        await admin.from('profiles').update({ deleted_at: target.deleted_at, deleted_by: target.deleted_by }).eq('id', userId)
+      }
+
+      const { error: unmarkError } = await admin.from('profiles')
+        .update({ active: false, deleted_at: null, deleted_by: null }).eq('id', userId)
+      if (unmarkError) return json({ error: unmarkError.message }, 400)
+
+      const { error: assignmentError } = await admin.rpc('admin_set_profile_department_roles', {
+        p_profile_id: userId, p_role_ids: departmentRoleIds,
+      })
+      if (assignmentError) { await undo(); return json({ error: assignmentError.message }, 400) }
+
+      const { error: activationError } = await admin.from('profiles').update({ active: true }).eq('id', userId)
+      if (activationError) { await undo(); return json({ error: activationError.message }, 400) }
+
+      const { data: profile, error: resultError } = await admin.from('profiles')
+        .select('id, email, full_name, role, permissions, active, timezone, slack_contact, whatsapp_contact, created_at')
+        .eq('id', userId).single()
+      if (resultError || !profile) { await undo(); return json({ error: resultError?.message || 'No se pudo cargar el perfil.' }, 400) }
+
+      const { error: authError } = await admin.auth.admin.updateUserById(userId, {
+        password, ban_duration: 'none', app_metadata: { app_role: profile.role },
+      })
+      if (authError) { await undo(); await revokeAccess(userId, true); return json({ error: authError.message }, 400) }
+      return json({ profile })
     }
 
     if (action === 'create') {
