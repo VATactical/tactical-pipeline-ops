@@ -3,8 +3,7 @@ import { runWithSessionRetry, supabase } from '../lib/supabase'
 export async function loadTeam() {
   const [profilesResult, departmentsResult, rolesResult, assignmentsResult] = await runWithSessionRetry(() => Promise.all([
     supabase.from('profiles')
-      .select('id, email, full_name, role, active, timezone, slack_contact, whatsapp_contact, created_at')
-      .is('deleted_at', null)
+      .select('id, email, full_name, role, active, timezone, slack_contact, whatsapp_contact, created_at, deleted_at')
       .order('created_at'),
     supabase.from('departments')
       .select('id, name_es, name_en, permissions, sort_order, active')

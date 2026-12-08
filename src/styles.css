@@ -3887,3 +3887,9 @@ html[data-theme='light'] .integration-chip.na, .integration-chip.na { color: var
   .client-checklist.floating { left: 8px !important; right: 8px; top: auto !important; bottom: 8px; width: auto; max-height: 60vh; }
   .checklist-float-launch { display: none; }
 }
+
+/* Team: removed members can be restored from the inactive list */
+.user-management-card.removed { border-style: dashed; }
+.team-role-chips .status-pill.danger { border-color: #f3c3c3; background: #fdeeee; color: #b42323; }
+html[data-theme='light'] .team-role-chips .status-pill.danger { border-color: #f3c3c3; background: #fdeeee; color: #b42323; }
+.user-management-card.removed .team-member-edit > .primary-button { margin-top: .6rem; }

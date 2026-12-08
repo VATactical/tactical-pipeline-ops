@@ -88,6 +88,35 @@ function TeamMemberCard({
   </article>
 }
 
+function RemovedMemberCard({ member, departments, departmentRoles, locale, t, onRestore, saving }) {
+  const [roleIds, setRoleIds] = useState([])
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const removedOn = member.deleted_at
+    ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'America/New_York' }).format(new Date(member.deleted_at))
+    : ''
+  const toggleRole = (roleId) => setRoleIds((current) => current.includes(roleId)
+    ? current.filter((item) => item !== roleId)
+    : [...current, roleId])
+  const canRestore = roleIds.length > 0 && password.length >= 10 && !saving
+
+  return <article className="content-card user-management-card inactive removed">
+    <div className="section-heading">
+      <div><strong>{member.full_name || t('Usuario sin nombre')}</strong><p className="muted">{member.email}</p>
+        <div className="team-role-chips"><span className="status-pill danger">{t('Eliminado')}{removedOn ? ` · ${removedOn}` : ''}</span></div>
+      </div>
+    </div>
+    <details className="team-member-edit">
+      <summary>{t('Restaurar acceso')}</summary>
+      <p className="muted">{t('Vuelve a darle acceso con la función que elijas. Su historial de EOD, horas y actividad se conserva.')}</p>
+      <RolePicker departments={departments} departmentRoles={departmentRoles} selectedIds={roleIds} locale={locale} t={t} onToggle={toggleRole} />
+      <label>{t('Nueva contraseña')}<div className="inline-password"><input type={showPassword ? 'text' : 'password'} minLength="10" value={password} onChange={(event) => setPassword(event.target.value)} /><button type="button" className="text-button" onClick={() => setShowPassword((value) => !value)}>{showPassword ? t('Ocultar') : t('Ver')}</button></div></label>
+      <p className="muted">{t('Mínimo 10 caracteres.')} {password.length}/10</p>
+      <button className="primary-button compact-button" type="button" disabled={!canRestore} onClick={async () => { if (await onRestore(member, roleIds, password)) { setPassword(''); setRoleIds([]) } }}>{saving ? t('Restaurando…') : t('Restaurar usuario')}</button>
+    </details>
+  </article>
+}
+
 export default function TeamPage() {
   const { profile } = useAuth()
   const { locale, t } = useLanguage()
@@ -174,9 +203,22 @@ export default function TeamPage() {
     finally { setSaving(false) }
   }
 
+  const restoreMember = async (member, departmentRoleIds, password) => {
+    const name = member.full_name || member.email
+    setSaving(true); setError(''); setMessage('')
+    try {
+      await manageTeamUser({ action: 'restore', userId: member.id, departmentRoleIds, password })
+      await refresh()
+      setMessage(t(`${name} fue restaurado y ya puede entrar. Comunícale la contraseña por un canal seguro.`))
+      return true
+    } catch (restoreError) { setError(t(restoreError.message)); return false }
+    finally { setSaving(false) }
+  }
+
   if (loading) return <LoadingScreen />
   const activeMembers = team.profiles.filter((member) => member.active)
-  const inactiveMembers = team.profiles.filter((member) => !member.active)
+  const inactiveMembers = team.profiles.filter((member) => !member.active && !member.deleted_at)
+  const removedMembers = team.profiles.filter((member) => member.deleted_at)
   return <div className="page-stack">
     <header className="page-header"><div><p className="eyebrow">{t('Administración del equipo')}</p><h2>{t('Usuarios, departamentos y funciones')}</h2><p className="muted">{t('Cada correo identifica una cuenta. Las funciones determinan el departamento; sus permisos se comparten dentro del departamento.')}</p></div><span className="status-pill">{activeMembers.length} {t('usuarios activos')}</span></header>
     {error && <p className="form-error" role="alert">{t(error)}</p>}{message && <p className="form-success" role="status">{message}</p>}
@@ -214,8 +256,8 @@ export default function TeamPage() {
       <div className="team-grid">{activeMembers.map((member) => <TeamMemberCard key={member.id} member={member} departments={team.departments} departmentRoles={team.departmentRoles} locale={locale} t={t} viewerId={profile.id} onChange={changeProfile} onToggleRole={toggleProfileRole} onSave={saveProfile} onReset={resetAccess} onDelete={deleteMember} saving={saving} />)}</div>
     </section>
 
-    <section className="content-card"><div className="section-heading"><div><p className="eyebrow">{t('Acceso')}</p><h3>{t('Usuarios inactivos')}</h3></div><span className="status-pill">{inactiveMembers.length}</span></div><p className="muted">{t('Los usuarios inactivos no pueden acceder. Sus tareas, notas y actividad se conservan.')}</p>
-      <div className="team-grid">{inactiveMembers.length === 0 ? <p className="muted">{t('No hay usuarios inactivos.')}</p> : inactiveMembers.map((member) => <TeamMemberCard key={member.id} member={member} departments={team.departments} departmentRoles={team.departmentRoles} locale={locale} t={t} viewerId={profile.id} onChange={changeProfile} onToggleRole={toggleProfileRole} onSave={saveProfile} onReset={resetAccess} onDelete={deleteMember} saving={saving} />)}</div>
+    <section className="content-card"><div className="section-heading"><div><p className="eyebrow">{t('Acceso')}</p><h3>{t('Usuarios inactivos')}</h3></div><span className="status-pill">{inactiveMembers.length + removedMembers.length}</span></div><p className="muted">{t('Los usuarios inactivos no pueden acceder. Sus tareas, notas y actividad se conservan.')}</p>
+      <div className="team-grid">{inactiveMembers.length + removedMembers.length === 0 ? <p className="muted">{t('No hay usuarios inactivos.')}</p> : null}{removedMembers.map((member) => <RemovedMemberCard key={member.id} member={member} departments={team.departments} departmentRoles={team.departmentRoles} locale={locale} t={t} onRestore={restoreMember} saving={saving} />)}{inactiveMembers.map((member) => <TeamMemberCard key={member.id} member={member} departments={team.departments} departmentRoles={team.departmentRoles} locale={locale} t={t} viewerId={profile.id} onChange={changeProfile} onToggleRole={toggleProfileRole} onSave={saveProfile} onReset={resetAccess} onDelete={deleteMember} saving={saving} />)}</div>
     </section>
   </div>
 }
