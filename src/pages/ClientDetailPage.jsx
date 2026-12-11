@@ -16,7 +16,7 @@ import { useLanguage } from '../i18n/LanguageContext'
 import { buildDossierText, copyDossier, downloadDossierPdf } from '../lib/dossierExport'
 import OnboardingSetup from '../components/OnboardingSetup'
 import StatusSignals from '../components/StatusSignals'
-import { createClientNote, deleteArchivedClient, deleteClientNote, loadClient, markGoogleDocsUpdated, recordDossierEvent, revealClientMetaToken, saveClientMetaToken, updateClient, reassignClientCode, updateClientNote, updateWorkflowStep, loadStepEvidence } from '../services/opsService'
+import { createClientNote, deleteArchivedClient, deleteClientNote, loadClient, markGoogleDocsUpdated, recordDossierEvent, revealClientMetaToken, saveClientMetaToken, updateClient, reassignClientCode, syncSlackChannelName, updateClientNote, updateWorkflowStep, loadStepEvidence } from '../services/opsService'
 import LinkifiedText from '../components/LinkifiedText'
 
 // Dossier sections follow the GHL Client Onboarding Form, then what is confirmed on the
@@ -276,8 +276,10 @@ export default function ClientDetailPage() {
         return [key, value]
       }))
       await updateClient(clientId, changes)
+      const slackNote = 'business_name' in changes ? await syncSlackChannelName(clientId) : null
       await refresh()
-      setEditingSection(null); setMessage(`${t(section.title)} ${t('guardado correctamente.')}`)
+      setEditingSection(null); setMessage(`${t(section.title)} ${t('guardado correctamente.')}${slackNote?.ok ? ` ${slackNote.text}` : ''}`)
+      if (slackNote && !slackNote.ok) setError(slackNote.text)
     } catch (saveError) { setError(t(saveError.message)) }
     finally { setSaving(false) }
   }
@@ -289,9 +291,11 @@ export default function ClientDetailPage() {
     setSaving(true); setError(''); setMessage('')
     try {
       await reassignClientCode(clientId, code)
+      const slackNote = await syncSlackChannelName(clientId)
       await refresh()
       setCodeEditing(false)
-      setMessage(t('Código de cliente actualizado correctamente.'))
+      setMessage(`${t('Código de cliente actualizado correctamente.')}${slackNote?.ok ? ` ${slackNote.text}` : ''}`)
+      if (slackNote && !slackNote.ok) setError(slackNote.text)
     } catch (saveError) {
       setError(saveError.code === '23505'
         ? t('Ese código ya está asignado a otro cliente.')

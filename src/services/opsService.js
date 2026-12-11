@@ -661,6 +661,17 @@ export async function runOnboardingSetup(clientId, { steps, dossierText = '' } =
   return data?.results || {}
 }
 
+// Renames the client's Slack channel after its name or code changes in TP OPS.
+// Returns a short note for the page; never throws, since the client itself was already saved.
+export async function syncSlackChannelName(clientId) {
+  try {
+    const step = (await runOnboardingSetup(clientId, { steps: ['slack_rename'] })).slack_rename
+    if (step?.status === 'renamed') return { ok: true, text: `Canal de Slack renombrado: ${step.message}` }
+    if (step?.status === 'error') return { ok: false, text: step.message || 'No se pudo renombrar el canal de Slack.' }
+    return null
+  } catch (error) { return { ok: false, text: error.message || 'No se pudo renombrar el canal de Slack.' } }
+}
+
 // Status alerts read from the clients' Slack channels (launch, pause, payment, problem), pending review.
 export async function loadStatusSignals(clientId = null) {
   let query = supabase.from('client_status_signals')

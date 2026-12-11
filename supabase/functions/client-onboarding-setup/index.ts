@@ -30,7 +30,7 @@ function adminClient() {
   return createClient(Deno.env.get("SUPABASE_URL")!, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
-type Step = { status: "created" | "exists" | "linked" | "skipped" | "not_configured" | "error"; url?: string; message?: string };
+type Step = { status: "created" | "exists" | "linked" | "renamed" | "skipped" | "not_configured" | "error"; url?: string; message?: string };
 type Client = Record<string, unknown> & { id: string; code: string; business_name: string };
 
 // ---------- Slack ----------
@@ -116,6 +116,36 @@ async function setupSlack(admin: ReturnType<typeof adminClient>, client: Client,
   const url = `${WORKSPACE_URL}/archives/${channelId}`;
   await admin.from("clients").update({ slack_channel_link: url, updated_at: new Date().toISOString() }).eq("id", client.id);
   return { status, url, message: `#${already?.name || name}` };
+}
+
+// Keeps the client's channel in step with TP OPS after its name or code changes:
+// renames "#c19-old-name" to "#c19-new-name", refreshes the topic and leaves a note in the channel.
+async function renameSlack(client: Client, actorName: string): Promise<Step> {
+  const channelId = String(client.slack_channel_link || "").match(/C[A-Z0-9]{8,}/)?.[0];
+  if (!channelId) return { status: "skipped", message: "El cliente no tiene canal de Slack vinculado." };
+  if (!Deno.env.get("SLACK_BOT_TOKEN")) return { status: "not_configured", message: "Falta SLACK_BOT_TOKEN." };
+  const url = `${WORKSPACE_URL}/archives/${channelId}`;
+  const name = channelName(client.code, client.business_name);
+  const info = await slack("conversations.info", { channel: channelId });
+  if (!info.ok) return { status: "error", url, message: `Slack: ${info.error}` };
+  const current = String((info.channel as { name?: string }).name || "");
+  if (current === name) return { status: "exists", url, message: `#${name}` };
+
+  await slack("conversations.join", { channel: channelId });
+  const renamed = await slack("conversations.rename", { channel: channelId, name });
+  if (!renamed.ok) {
+    const reason = renamed.error === "name_taken" ? `ya existe otro canal llamado #${name}`
+      : renamed.error === "not_authorized" || renamed.error === "restricted_action" ? "Slack solo deja renombrarlo a su creador o a un admin"
+      : String(renamed.error);
+    return { status: "error", url, message: `No se pudo renombrar #${current} a #${name}: ${reason}.` };
+  }
+  const clientUrl = `${APP_URL}/clientes/${client.id}`;
+  await slack("conversations.setTopic", { channel: channelId, topic: `${client.code} · ${client.business_name} — TP OPS: ${clientUrl}`.slice(0, 250) });
+  await slack("chat.postMessage", {
+    channel: channelId, unfurl_links: "false",
+    text: `:pencil2: Canal renombrado de #${current} a #${name}: el cliente ahora es *${client.code} · ${client.business_name}* en TP OPS (cambio de ${actorName}).`,
+  });
+  return { status: "renamed", url, message: `#${current} → #${name}` };
 }
 
 // ---------- Google Drive ----------
@@ -230,6 +260,9 @@ Deno.serve(async (request: Request) => {
     if (steps.has("slack")) {
       try { results.slack = await setupSlack(admin, client as Client, actorName); } catch (error) { results.slack = { status: "error", message: String((error as Error).message || error) }; }
     }
+    if (steps.has("slack_rename")) {
+      try { results.slack_rename = await renameSlack(client as Client, actorName); } catch (error) { results.slack_rename = { status: "error", message: String((error as Error).message || error) }; }
+    }
     let token: string | null = null;
     let tokenError = "";
     if (steps.has("drive") || steps.has("doc")) {
@@ -257,12 +290,15 @@ Deno.serve(async (request: Request) => {
       }
     }
 
-    const done = Object.entries(results).filter(([, step]) => step.status === "created" || step.status === "linked");
+    const done = Object.entries(results).filter(([, step]) => ["created", "linked", "renamed"].includes(step.status));
     if (done.length) {
-      const labels: Record<string, string> = { slack: "canal de Slack", drive: "carpeta de Drive", doc: "dossier en Google Docs" };
+      const labels: Record<string, string> = { slack: "canal de Slack", drive: "carpeta de Drive", doc: "dossier en Google Docs", slack_rename: "canal de Slack renombrado" };
+      const renameOnly = done.every(([key]) => key === "slack_rename");
       await admin.from("client_comments").insert({
         client_id: client.id, author_id: actor.id, kind: "update",
-        body: `Onboarding automático: ${done.map(([key, step]) => `${labels[key]}${step.url ? ` ${step.url}` : ""}`).join(" · ")}`,
+        body: renameOnly
+          ? `Canal de Slack renombrado: ${done[0][1].message}`
+          : `Onboarding automático: ${done.map(([key, step]) => `${labels[key]}${step.url ? ` ${step.url}` : ""}`).join(" · ")}`,
       });
     }
     return json({ results });
